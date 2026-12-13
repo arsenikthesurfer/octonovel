@@ -1,30 +1,30 @@
 # Octonovel
 
-Novel ve manga okuma sitesi: düz JavaScript ile yazılmış tek sayfalık bir ön yüz ve
-Node.js/PostgreSQL arka ucu. Arayüz Türkçedir.
+A reading site for web novels and manga. The frontend is a single-page app in plain JavaScript,
+the backend is Node.js with PostgreSQL. The UI is in Turkish.
 
-![Ana sayfa](docs/ekran-goruntuleri/ana-sayfa.webp)
+![Home page](docs/ekran-goruntuleri/ana-sayfa.webp)
 
-| Seri sayfası | Okuyucu | Mobil |
+| Series page | Reader | Mobile |
 |---|---|---|
-| ![Seri sayfası](docs/ekran-goruntuleri/seri-sayfasi.webp) | ![Okuyucu](docs/ekran-goruntuleri/okuyucu.webp) | <img src="docs/ekran-goruntuleri/mobil.webp" alt="Mobil görünüm" width="200"> |
+| ![Series page](docs/ekran-goruntuleri/seri-sayfasi.webp) | ![Reader](docs/ekran-goruntuleri/okuyucu.webp) | <img src="docs/ekran-goruntuleri/mobil.webp" alt="Mobile" width="200"> |
 
-## Kendi bilgisayarında çalıştırma
+## Running it locally
 
-Gereksinimler: Node.js 22 ve PostgreSQL.
+You need Node.js 22 and PostgreSQL.
 
 ```sh
 cd server
 npm install
 createdb octonovel_dev
 export DB_HOST=/var/run/postgresql DB_NAME=octonovel_dev DB_USER=$USER
-npm run migrate                      # veritabanı şemasını oluşturur
-node src/cli.js import ../content    # örnek içeriği aktarır (isteğe bağlı)
-ALLOWED_ORIGINS=http://localhost:8080 npm start   # 127.0.0.1:3000
+npm run migrate                      # create the schema
+node src/cli.js import ../content    # load the sample content (optional)
+ALLOWED_ORIGINS=http://localhost:8080 npm start
 ```
 
-Ön yüz statik dosyalardan oluşur. Depo kökünü sunan ve `/api/*` isteklerini `127.0.0.1:3000`'e
-ileten herhangi bir web sunucusuyla çalışır. Örnek Caddy yapılandırması:
+The API listens on 127.0.0.1:3000. The frontend is just static files, so any web server that
+serves the repo root and proxies `/api/*` to the API will do. With Caddy:
 
 ```
 :8080 {
@@ -39,21 +39,24 @@ ileten herhangi bir web sunucusuyla çalışır. Örnek Caddy yapılandırması:
 }
 ```
 
-Testler için boş bir veritabanı yeterlidir:
+Then open http://localhost:8080. To make yourself an admin, sign up on the site and run
+`node src/cli.js role YOUR_USERNAME admin` in `server/`.
+
+Tests need an empty database:
 
 ```sh
 createdb octonovel_test
 DB_HOST=/var/run/postgresql DB_NAME=octonovel_test DB_USER=$USER npm --prefix server test
 ```
 
-Ayarlar ortam değişkenleriyle yapılır; liste `server/src/config.js` dosyasındadır. Site adı ve
-bağlantılar `config.js` içindedir.
+Server settings come from environment variables, see `server/src/config.js`. The site name and
+links are in `config.js`.
 
-## Test edildiği ortam
+## Tested on
 
-FreeBSD 15, Node.js 22, PostgreSQL 17 ve Caddy 2.
+FreeBSD 15, Node.js 22, PostgreSQL 17 and Caddy 2.
 
-## Lisans
+## License
 
-Kaynak kod **AGPL-3.0** ile lisanslıdır (bkz. [`LICENSE`](LICENSE)). "Octonovel" adı ve logosu
-lisansa dahil değildir; bkz. [`MARKA.md`](MARKA.md).
+AGPL-3.0, see [LICENSE](LICENSE). The name and logo aren't part of the license, see
+[TRADEMARKS.md](TRADEMARKS.md).
