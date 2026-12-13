@@ -1,0 +1,26 @@
+# GitHub Pages bu siteyi Jekyll ile derler. Jekyll'in tek işi content/ altındaki
+# Markdown dosyalarından catalog.json üretmek; geri kalan dosyalar olduğu gibi kopyalanır.
+title: Octonovel
+collections_dir: content
+collections:
+  series:
+    output: false
+  chapters:
+    output: false
+  announcements:
+    output: false
+  blog:
+    output: false
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+exclude:
+  - deploy
+  - server
+  - README.md
+  - LICENSE
+  - Gemfile
+  - Gemfile.lock
+  - node_modules
+  - vendor

@@ -1,0 +1,23 @@
+{
+  "name": "octonovel-server",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "Octonovel arka ucu: giriş, içerik, yorum, puan ve yönetim API'si",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/cli.js migrate",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "fastify": "5.12.8",
+    "postgres": "3.4.9",
+    "qrcode": "1.5.4",
+    "yaml": "2.9.1"
+  }
+}
