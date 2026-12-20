@@ -114,6 +114,60 @@
         <small class="muted img-note"></small>
       </div>
     </div>`;
+  // Manga bölümü: sayfaları sunucuya yükle, adreslerini listeye ekle, küçük önizlemeleri göster
+  const PAGE_MAX = 10 * 1024 * 1024;
+  function wirePageUpload(main, seriesId) {
+    const list = main.querySelector("#pgList"), thumbs = main.querySelector("#pgThumbs");
+    const count = main.querySelector("#pgCount"), note = main.querySelector("#pgNote");
+    const input = main.querySelector("#pgIn"), btn = main.querySelector("#pgBtn");
+    const noteText = note.textContent;
+    const urls = () => list.value.split("\n").map((x) => x.trim()).filter(Boolean);
+    const render = () => {
+      const u = urls();
+      count.textContent = u.length ? `${u.length} sayfa` : "Henüz sayfa yok.";
+      thumbs.innerHTML = u.map((x, i) => `<figure><img loading="lazy" alt="" src="${esc(x)}"><figcaption>${i + 1}</figcaption></figure>`).join("");
+      thumbs.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => img.classList.add("broken")));
+    };
+    let timer;
+    // Formdaki her değişiklikte (taslak geri yükleme dahil) önizlemeyi yenile
+    list.form.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(render, 400); });
+    render();
+    const byName = new Intl.Collator("tr", { numeric: true, sensitivity: "base" });
+    input.addEventListener("change", async () => {
+      const files = [...input.files].sort((a, b) => byName.compare(a.name, b.name));
+      input.value = "";
+      if (!files.length) return;
+      const bad = files.find((f) => !/^image\/(jpeg|png|webp)$/.test(f.type));
+      if (bad) return toast(`"${bad.name}" yüklenemez: sadece JPEG, PNG veya WebP.`, true);
+      const big = files.find((f) => f.size > PAGE_MAX);
+      if (big) return toast(`"${big.name}" 10 MB'tan büyük. Daha küçük boyutta kaydedip tekrar dene.`, true);
+      btn.classList.add("busy");
+      const done = [];
+      try {
+        for (const [i, f] of files.entries()) {
+          note.textContent = `Yükleniyor: ${i + 1}/${files.length} — ${f.name}`;
+          const r = await fetch(`/api/panel/series/${seriesId}/pages`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": f.type }, body: f });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(`"${f.name}": ${data.error || `yükleme başarısız (${r.status})`}`);
+          done.push(data.url);
+        }
+        toast(`${done.length} sayfa yüklendi. Kaydetmeyi unutma.`);
+      } catch (ex) {
+        toast(`${ex.message}${done.length ? ` Önceki ${done.length} sayfa listeye eklendi.` : ""}`, true);
+      } finally {
+        if (done.length) {
+          const cur = list.value.replace(/\s+$/, "");
+          list.value = (cur ? cur + "\n" : "") + done.join("\n");
+          render();
+          // Kurtarma taslağı ve "kaydedilmemiş değişiklik" uyarısı için
+          list.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        note.textContent = noteText;
+        btn.classList.remove("busy");
+      }
+    });
+  }
+
   function wireImageFields(form) {
     form.querySelectorAll("[data-img]").forEach((box) => {
       const input = box.querySelector(`input[name=${box.dataset.img}]`);
@@ -151,17 +205,26 @@
     });
   }
 
-  // Tür yazım farkları ("Dövüşsanatları") ayrı tür sayılmasın: var olan türler düğme olarak sunulur
+  // Türler: hazır gruplar (Ana türler, Temalar, Hedef kitle, Köken ve biçim) + sitede kullanılan diğerleri.
+  // Düğmeye basınca tür eklenir/çıkar; yazım farkları ("Dövüşsanatları", "Sci-Fi") kaydederken sunucuda birleşir.
   const gkey = (g) => String(g).toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+  const GENRE_MAX = 20;
   function wireGenres(form) {
     const box = form.querySelector(".genre-pick"), input = form.genres;
     const cur = () => input.value.split(",").map((x) => x.trim()).filter(Boolean);
-    api("GET", "/api/panel/genres").then((all) => {
-      if (!form.isConnected || !all.length) return;
+    api("GET", "/api/panel/genres").then((res) => {
+      if (!form.isConnected) return;
+      // Eski sürümle uyum: düz liste de kabul edilir
+      const groups = Array.isArray(res) ? [{ name: "Sitedeki türler", genres: res }]
+        : [...res.groups, ...(res.other && res.other.length ? [{ name: "Sitede kullanılan diğer türler", genres: res.other }] : [])];
+      if (!groups.some((g) => g.genres.length)) return;
       box.hidden = false;
       const draw = () => {
         const on = new Set(cur().map(gkey));
-        box.querySelector(".filters").innerHTML = all.map((g) => `<button type="button" class="chip ${on.has(gkey(g)) ? "active" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("");
+        box.querySelector(".genre-groups").innerHTML = groups.filter((g) => g.genres.length).map((grp) => `
+          <div class="genre-group"><small class="muted">${esc(grp.name)}</small><div class="filters">${grp.genres.map((g) =>
+            `<button type="button" class="chip ${on.has(gkey(g)) ? "active" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("")}</div></div>`).join("");
+        box.querySelector(".genre-count").textContent = `${on.size}/${GENRE_MAX} seçili`;
       };
       draw();
       input.addEventListener("input", draw);
@@ -169,7 +232,9 @@
         const b = e.target.closest("[data-g]");
         if (!b) return;
         const k = gkey(b.dataset.g), list = cur();
-        input.value = (list.some((x) => gkey(x) === k) ? list.filter((x) => gkey(x) !== k) : [...list, b.dataset.g]).join(", ");
+        const has = list.some((x) => gkey(x) === k);
+        if (!has && list.length >= GENRE_MAX) return toast(`Bir seriye en fazla ${GENRE_MAX} tür eklenebilir.`, true);
+        input.value = (has ? list.filter((x) => gkey(x) !== k) : [...list, b.dataset.g]).join(", ");
         input.dispatchEvent(new Event("input", { bubbles: true }));
       };
     }).catch(() => {});
@@ -186,8 +251,8 @@
         <label>Çizer (manga)<input name="artist" maxlength="200" value="${esc(s.artist || "")}"></label>
         <label>Durum<select name="status">${["Devam ediyor", "Tamamlandı", "Ara verildi", "Bırakıldı"].map((x) => `<option ${s.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
         <label>Yıl<input name="year" type="number" min="1000" max="3000" value="${esc(s.year ?? "")}"></label>
-        <label class="span2">Kategoriler (virgülle)<input name="genres" maxlength="400" placeholder="Fantastik, Macera, Xianxia" value="${esc(g)}"></label>
-        <div class="span2 genre-pick" hidden><small class="muted">Sitedeki türler (tıklayınca eklenir/çıkar; aynı türün farklı yazımı kaydederken var olana bağlanır):</small><div class="filters"></div></div>
+        <label class="span2">Kategoriler (virgülle)<input name="genres" maxlength="400" placeholder="Fantezi, Macera, Xianxia" value="${esc(g)}"></label>
+        <div class="span2 genre-pick" hidden><small class="muted">Türe tıklayınca eklenir ya da çıkar · listede olmayan bir türü yukarıya elle yazabilirsin · <span class="genre-count"></span></small><div class="genre-groups"></div></div>
         <label class="span2">Özet<textarea name="synopsis" rows="4" maxlength="5000">${esc(s.synopsis || "")}</textarea></label>
         ${imageField("cover", "Kapak görseli (isteğe bağlı, dikey; ör. 600×900)", s.cover_url)}
         ${imageField("banner", "Slider arka planı (isteğe bağlı, yatay; ör. 1600×600)", s.banner_url)}
@@ -588,8 +653,14 @@
           <label class="sched-only">Yayın zamanı<input name="publishedAt" type="datetime-local" value="${esc(toLocalInput(c && c.published_at))}"></label>
         </div>
         ${manga ? `
+          <div class="editor-tools">
+            <label class="file-btn" id="pgBtn">🖼️ Sayfaları bilgisayardan yükle<input type="file" id="pgIn" multiple accept="image/jpeg,image/png,image/webp"></label>
+            <span class="muted small" id="pgNote">Birden çok dosya seçebilirsin; dosya adına göre sıralanır (01.jpg, 02.jpg …). JPEG, PNG ya da WebP, sayfa başına en fazla 10 MB.</span>
+          </div>
           <label>Sayfa görselleri (her satıra bir adres, okunma sırasıyla)
-            <textarea name="images" rows="10" spellcheck="false" placeholder="https://.../sayfa-01.jpg">${esc(c ? c.images.join("\n") : "")}</textarea></label>`
+            <textarea name="images" id="pgList" rows="10" spellcheck="false" placeholder="/yuklemeler/sayfalar/... ya da https://.../sayfa-01.jpg">${esc(c ? c.images.join("\n") : "")}</textarea></label>
+          <p class="muted small" id="pgCount"></p>
+          <div class="page-thumbs" id="pgThumbs"></div>`
         : `
           <div class="editor-tools">
             <label class="file-btn">📄 Dosyadan yükle (.txt / .md)<input type="file" id="fileIn" accept=".txt,.md,text/plain,text/markdown"></label>
@@ -650,6 +721,8 @@
         main.querySelector("#draftDrop").onclick = () => { try { localStorage.removeItem(draftKey); } catch { /* yok say */ } banner.remove(); };
       }
     } catch { /* bozuk taslak: yok say */ }
+
+    if (manga) wirePageUpload(main, seriesId);
 
     if (!manga) {
       const body = form.querySelector("#bodyIn"), wc = main.querySelector("#wc"), pv = main.querySelector("#pvOut");

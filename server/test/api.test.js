@@ -153,7 +153,7 @@ test('taslak bölüm gizli, yayınlanınca görünür, zamanlanmış bölüm vak
   cat = (await client().get('/api/catalog')).body;
   assert.equal(cat.length, 1);
   assert.deepEqual(cat[0].chapters.map((c) => c.number), [1], 'zamanlanmış bölüm henüz görünmemeli');
-  assert.deepEqual(cat[0].genres, ['Fantastik', 'Macera']);
+  assert.deepEqual(cat[0].genres, ['Fantezi', 'Macera']); // "Fantastik" hazır listedeki "Fantezi"ye bağlanır
   const c1 = (await client().get('/api/series/gok-kosku-nun-sirri/chapters/1')).body;
   assert.equal(c1.next, null, 'zamanlanmış bölüm "sonraki" olarak gösterilmemeli');
 
@@ -394,7 +394,18 @@ test('türler var olan yazıma bağlanır', async () => {
   assert.equal(a.status, 201);
   const b = await turcu.post('/api/panel/series', { title: 'Tür B', genres: ['Dövüşsanatları', 'MACERA', 'dövüş sanatları'] });
   assert.deepEqual(b.body.genres, ['Dövüş Sanatları', 'Macera']);
+  // Hazır listedeki yazımlara bağlanır: Sci-Fi → Bilim Kurgu, isekai → Başka Dünya; listede olmayan tür olduğu gibi kalır
+  const c = await turcu.post('/api/panel/series', { title: 'Tür C', genres: ['Sci-Fi', 'isekai', 'Bilim Kurgu', 'Kedi Kafe', 'kedikafe'] });
+  assert.deepEqual(c.body.genres, ['Bilim Kurgu', 'Başka Dünya', 'Kedi Kafe']);
   const list = (await turcu.get('/api/panel/genres')).body;
-  assert.ok(list.includes('Dövüş Sanatları') && !list.includes('Dövüşsanatları'));
+  const std = list.groups.flatMap((g) => g.genres);
+  assert.ok(std.includes('Dövüş Sanatları') && std.includes('Shounen') && std.includes('One-shot') && !std.includes('Dövüşsanatları'));
+  assert.ok(std.length > 60);
+  assert.equal(new Set(std).size, std.length);
+  // Listede olmayan, sitede kullanılan türler ayrıca gelir; hazır listedekiler tekrar etmez
+  assert.deepEqual(list.other, ['Kedi Kafe']);
+  // Bir seriye en fazla 20 tür
+  assert.equal((await turcu.post('/api/panel/series', { title: 'Tür D', genres: std.slice(0, 21) })).status, 400);
+  assert.equal((await turcu.post('/api/panel/series', { title: 'Tür E', genres: std.slice(0, 20) })).status, 201);
   assert.equal((await (await newUser('turokur', 'reader')).get('/api/panel/genres')).status, 403);
 });

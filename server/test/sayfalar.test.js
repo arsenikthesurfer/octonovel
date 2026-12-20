@@ -157,6 +157,42 @@ test('kapak yükleme: sadece yönetici, sadece gerçek görsel', async () => {
   assert.match((await call(null, 'GET', '/seri/ebedi-gece')).body, new RegExp(`og:image" content="https://octonovel.com${url}"`));
 });
 
+test('manga sayfası yükleme: serinin çevirmeni ya da yönetici, sadece manga serisine', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000020806000000', 'hex');
+  const m = json(await call('admin', 'POST', '/api/panel/series', { title: 'Tek Atış', slug: 'tek-atis', type: 'manga' }));
+  const [novel] = await sql`SELECT id FROM series WHERE type = 'novel' LIMIT 1`;
+  const r = await call('admin', 'POST', `/api/panel/series/${m.id}/pages`, png, { 'content-type': 'image/png' });
+  assert.equal(r.statusCode, 200, r.body);
+  const { url } = json(r);
+  assert.equal(url, `/yuklemeler/sayfalar/${m.id}/${url.split('/').pop()}`);
+  assert.match(url, /\/[0-9a-f]{24}\.png$/);
+  assert.deepEqual(await readFile(path.join(uploadDir, 'sayfalar', String(m.id), path.basename(url))), png);
+  // Novel serisine sayfa yüklenmez; olmayan seri 404
+  assert.equal((await call('admin', 'POST', `/api/panel/series/${novel.id}/pages`, png, { 'content-type': 'image/png' })).statusCode, 400);
+  assert.equal((await call('admin', 'POST', '/api/panel/series/999999/pages', png, { 'content-type': 'image/png' })).statusCode, 404);
+  // Sahte görsel reddedilir
+  assert.equal((await call('admin', 'POST', `/api/panel/series/${m.id}/pages`, Buffer.from('<html>'), { 'content-type': 'image/png' })).statusCode, 415);
+  // Üye olmayan çevirmen yükleyemez, üye olunca yükler
+  await call('cev', 'POST', '/api/auth/register', { username: 'cevirmen9', password: 'parola-123456' });
+  const [u] = await sql`UPDATE users SET role = 'translator' WHERE username = 'cevirmen9' RETURNING id`;
+  assert.equal((await call('cev', 'POST', `/api/panel/series/${m.id}/pages`, png, { 'content-type': 'image/png' })).statusCode, 403);
+  await sql`INSERT INTO series_members (series_id, user_id) VALUES (${m.id}, ${u.id})`;
+  assert.equal((await call('cev', 'POST', `/api/panel/series/${m.id}/pages`, png, { 'content-type': 'image/png' })).statusCode, 200);
+  // 10 MB'a kadar kabul, üstü reddedilir (kapak sınırı 2 MB burada geçerli değil)
+  const mid = Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]);
+  assert.equal((await call('admin', 'POST', `/api/panel/series/${m.id}/pages`, mid, { 'content-type': 'image/png' })).statusCode, 200);
+  const big = Buffer.concat([png, Buffer.alloc(10 * 1024 * 1024)]);
+  const tooBig = await call('admin', 'POST', `/api/panel/series/${m.id}/pages`, big, { 'content-type': 'image/png' });
+  assert.equal(tooBig.statusCode, 413);
+  assert.match(json(tooBig).error, /10 MB/);
+  // Kapak ucu hâlâ 2 MB ile sınırlı
+  assert.equal((await call('admin', 'POST', '/api/panel/upload', mid, { 'content-type': 'image/png' })).statusCode, 413);
+  // Yüklenen adres bölüm sayfası olarak kaydedilir
+  const ch = await call('admin', 'POST', `/api/panel/series/${m.id}/chapters`, { number: 1, status: 'draft', publishedAt: null, images: [url] });
+  assert.equal(ch.statusCode, 201, ch.body);
+  assert.deepEqual(json(ch).images, [url]);
+});
+
 test('bot ziyaretleri sayılır, sahte Googlebot ayrılır, insanlar sayılmaz', async () => {
   const G = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
   // Test isteği 127.0.0.1'den: ters DNS Google'a çıkmaz, "sahte" sayılmalı

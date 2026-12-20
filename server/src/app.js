@@ -42,7 +42,10 @@ export async function buildApp({ sql, logger = false } = {}) {
     if (err.validation) {
       return reply.code(400).send({ error: 'Gönderilen bilgiler geçersiz: ' + err.message });
     }
-    if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({ error: 'Gönderilen dosya çok büyük (en fazla 2 MB).' });
+    if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      const mb = Math.round((req.routeOptions.bodyLimit || 2 * 1024 * 1024) / (1024 * 1024));
+      return reply.code(413).send({ error: `Gönderilen dosya çok büyük (en fazla ${mb} MB).` });
+    }
     if (err.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') return reply.code(415).send({ error: 'Bu dosya türü kabul edilmiyor.' });
     const status = err.statusCode || 500;
     if (status >= 500) req.log.error(err);

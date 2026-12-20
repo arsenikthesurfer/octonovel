@@ -752,6 +752,12 @@ svg.brand-mark { width: 40px; height: 32px; background: none; border-radius: 0; 
 .editor-tools .muted { flex: 1; }
 .file-btn { position: relative; overflow: hidden; display: inline-flex !important; flex-direction: row !important; align-items: center; padding: 7px 12px; border-radius: 10px; border: 1px dashed var(--border); cursor: pointer; color: var(--text) !important; }
 .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.file-btn.busy { opacity: .6; pointer-events: none; }
+.page-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 10px; margin: 4px 0 8px; }
+.page-thumbs figure { margin: 0; text-align: center; }
+.page-thumbs img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); display: block; }
+.page-thumbs img.broken { opacity: .25; }
+.page-thumbs figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .editor textarea { width: 100%; min-height: 420px; font-family: var(--serif); font-size: 16px; }
 .novel.preview { max-width: none; padding: 14px 18px; border: 1px solid var(--border); border-radius: 10px; min-height: 420px; }
 .danger-zone { margin-top: 30px; padding: 14px 16px; border: 1px solid #fecaca; border-radius: 12px; }
@@ -849,3 +855,5 @@ svg.brand-mark { width: 40px; height: 32px; background: none; border-radius: 0; 
 .tfa-banner p { margin: 0; flex: 1 1 260px; }
 .bulk-table input { width: 100%; font: inherit; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 #bulkText { width: 100%; font: inherit; margin: 10px 0; }
+.genre-groups { display: grid; gap: 10px; margin-top: 6px; }
+.genre-group .filters { margin: 4px 0 0; }

@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-20 · Manga page uploads and a proper genre list
+
+Two panel features this time: manga chapters can now be uploaded straight from your computer, and
+series genres are picked from a ready-made, grouped list instead of being typed by hand. Run
+`npm run migrate` in `server/` after pulling (migration 010).
+
+### Uploading manga pages
+
+The manga chapter form has a new "Sayfaları bilgisayardan yükle" (upload pages from your computer)
+button, so pages no longer have to be hosted somewhere else first.
+
+- Select many images at once; they're sorted by file name the way a person would expect
+  (1, 2, 10 rather than 1, 10, 2) and added to the page list in that order.
+- Small thumbnails of the uploaded pages appear under the list.
+- The draft-recovery feature keeps working: a restored draft shows its thumbnails again.
+- Admins, and translators who are members of the series, can upload. Manga series only.
+- JPEG, PNG and WebP, up to 10 MB per page. Files are stored in
+  `sayfalar/<series id>/` in the upload directory (`UPLOAD_DIR`) and named by a hash of their content, so re-uploading the same page
+  doesn't create a copy.
+
+API: `POST /api/panel/series/:id/pages` with the raw image as the body. The 413 error now reports
+the limit of the route that was hit instead of a fixed number. If you run a reverse proxy in front,
+give this endpoint a body limit a little above 10 MB.
+
+Deleting a chapter doesn't delete its page files yet.
+
+### Grouped genre list
+
+Genres used to be free text, which led to the same genre spelled three different ways.
+
+- The series form shows about 80 genres as buttons, in four groups: main genres, themes, audience
+  (Shounen, Seinen, …) and origin/format (Manhwa, Web Novel, …). Genres already used on the site but
+  not in the list are shown too, and anything else can still be typed in.
+- A series can have up to 20 genres (was 12); a counter shows how many are selected.
+- Common alternative spellings are mapped to the list's name when a series is saved, e.g.
+  "Sci-Fi" → "Bilim Kurgu", "Fantastik" → "Fantezi", "Isekai" → "Başka Dünya". The list and the
+  aliases live in `server/src/turler.js`.
+- Migration 010 converts existing series to the standard names and removes duplicates.
+
+API: `GET /api/panel/genres` now returns `{ groups, other }` instead of a flat array.
+
 ## 2026-12-20
 
 This update adds a few panel features for teams that publish a lot of chapters, and fixes a long

@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { requireRole, requireSeriesAccess, hashPassword } from '../auth.js';
 import { fail, slugify, safeUrl, genreKey } from '../util.js';
+import { TUR_GRUPLARI, TUR_ESLERI } from '../turler.js';
 
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -12,7 +13,7 @@ const seriesBody = {
   type: 'object', additionalProperties: false,
   properties: {
     slug: str(80), type: { enum: ['novel', 'manga'] }, title: str(200), author: str(200), artist: nullableStr(200),
-    genres: { type: 'array', maxItems: 12, items: str(40) }, status: str(40),
+    genres: { type: 'array', maxItems: 20, items: str(40) }, status: str(40),
     year: { type: ['integer', 'null'], minimum: 1000, maximum: 3000 },
     synopsis: str(5000), cover: nullableStr(500), banner: nullableStr(500),
     color: nullableStr(7), accent: nullableStr(7), featured: { type: 'boolean' },
@@ -52,8 +53,8 @@ function cleanSeries(b, partial) {
   return out;
 }
 
-// Türleri sitedeki mevcut yazımlara bağla: "dövüşsanatları" yazılsa da var olan "Dövüş Sanatları" kullanılır.
-// Aynı anahtara düşen iki tür tek etikete iner.
+// Türleri hazır listeye ve sitedeki mevcut yazımlara bağla: "dövüşsanatları" yazılsa da "Dövüş Sanatları",
+// "Sci-Fi" yazılsa da "Bilim Kurgu" kullanılır. Aynı anahtara düşen iki tür tek etikete iner.
 async function canonicalGenres(sql, genres, excludeId = null) {
   const rows = await sql`
     SELECT g, count(*)::int AS n FROM series, unnest(genres) AS g
@@ -62,9 +63,11 @@ async function canonicalGenres(sql, genres, excludeId = null) {
   for (const r of rows) if (!known.has(genreKey(r.g))) known.set(genreKey(r.g), r.g);
   const out = new Map();
   for (const g of genres) {
-    const k = genreKey(g);
+    const std = TUR_ESLERI.get(genreKey(g));
+    const name = std || known.get(genreKey(g)) || g;
+    const k = genreKey(name);
     if (!k || out.has(k)) continue;
-    out.set(k, known.get(k) || g);
+    out.set(k, name);
   }
   return [...out.values()];
 }
@@ -115,11 +118,19 @@ export default async function panelRoutes(app) {
     return s;
   });
 
-  // Panelde tür seçimi için sitede kullanılan türler (çoktan aza)
+  // Panelde tür seçimi: hazır gruplar + sitede kullanılıp listede olmayan türler (çoktan aza)
   app.get('/api/panel/genres', async (req) => {
     requireRole(req, 'translator', 'admin');
     const rows = await sql`SELECT g, count(*)::int AS n FROM series, unnest(genres) AS g GROUP BY g ORDER BY n DESC, g`;
-    return rows.map((r) => r.g);
+    const seen = new Set();
+    const other = [];
+    for (const r of rows) {
+      const k = genreKey(r.g);
+      if (TUR_ESLERI.has(k) || seen.has(k)) continue;
+      seen.add(k);
+      other.push(r.g);
+    }
+    return { groups: TUR_GRUPLARI, other };
   });
 
   app.post('/api/panel/series', { schema: { body: { ...seriesBody, required: ['title'] } } }, async (req, reply) => {
