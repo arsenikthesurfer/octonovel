@@ -23,18 +23,19 @@ node src/cli.js import ../content    # load the sample content (optional)
 ALLOWED_ORIGINS=http://localhost:8080 npm start
 ```
 
-The API listens on 127.0.0.1:3000. The frontend is just static files, so any web server that
-serves the repo root and proxies `/api/*` to the API will do. With Caddy:
+The API listens on 127.0.0.1:3000. Put a web server in front that serves existing files from the
+repo root and sends everything else to the API, which also renders page URLs (`/seri/...`) with
+their own titles and preview tags, plus `robots.txt`, `sitemap.xml` and `rss.xml`. With Caddy:
 
 ```
 :8080 {
 	root * .
-	handle /api/* {
-		reverse_proxy 127.0.0.1:3000
+	@file file
+	handle @file {
+		file_server
 	}
 	handle {
-		try_files {path} /index.html
-		file_server
+		reverse_proxy 127.0.0.1:3000
 	}
 }
 ```
@@ -49,8 +50,10 @@ createdb octonovel_test
 DB_HOST=/var/run/postgresql DB_NAME=octonovel_test DB_USER=$USER npm --prefix server test
 ```
 
-Server settings come from environment variables, see `server/src/config.js`. The site name and
-links are in `config.js`.
+Server settings come from environment variables, see `server/src/config.js`. In production set at
+least `ALLOWED_ORIGINS` (your site's address, e.g. `https://example.com`); `SITE_URL` defaults to it
+and is used in the sitemap, RSS feed and link previews. The site name, links and contact address are
+in `config.js`; links left empty aren't shown.
 
 ## Tested on
 

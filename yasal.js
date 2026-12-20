@@ -24,7 +24,7 @@
 
   O.routes["gizlilik"] = () => page("Gizlilik Politikası", `
     <p>Bu metin, 6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) kapsamında, ${esc(SITE.name)} sitesini
-    (octonovel.com) kullanırken hangi kişisel verilerinin işlendiğini açıklar. Veri sorumlusu: <b>${owner()}</b>,
+    (${esc(location.host)}) kullanırken hangi kişisel verilerinin işlendiğini açıklar. Veri sorumlusu: <b>${owner()}</b>,
     iletişim: ${mail()}.</p>
 
     <h2>Hangi verileri işliyoruz?</h2>

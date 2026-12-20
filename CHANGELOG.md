@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-20 · Easier to run your own site
+
+This update removes the last places where one particular site's address was written into the code,
+so a fresh install shows your own domain and links everywhere. No migration needed.
+
+### Your address, everywhere
+
+- `robots.txt` is no longer a static file: the server generates it, and the sitemap line uses your
+  site's address (`SITE_URL`, or the first entry of `ALLOWED_ORIGINS`). Delete any old copy your web
+  server still serves.
+- The privacy policy shows the domain the page is opened on.
+- The default link-preview image in `index.html` is a relative path; the server already writes the
+  full address into every page it renders.
+- Without `ALLOWED_ORIGINS` the server now defaults to `http://localhost:3000` instead of a real
+  domain.
+
+### Clean defaults in config.js
+
+- The Discord invite and contact e-mail are empty by default; empty links aren't shown, and the
+  privacy and contact pages say the address is coming soon.
+- The "join the team" and FAQ texts no longer mention a Discord server or bot commands.
+
+### README
+
+- The Caddy example now serves existing files directly and sends everything else to the API, so
+  page URLs get their own titles and previews and `robots.txt`, `sitemap.xml` and `rss.xml` work.
+- Notes on the environment variables to set in production.
+
 ## 2026-12-20 · Manga page uploads and a proper genre list
 
 Two panel features this time: manga chapters can now be uploaded straight from your computer, and

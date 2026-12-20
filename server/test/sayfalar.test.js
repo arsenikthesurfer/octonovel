@@ -87,6 +87,10 @@ test('bölüm sayfası, sıra numarasıyla; taslak ve olmayan sayfalar 404', asy
 });
 
 test('sitemap ve RSS sadece yayınlanmış içeriği listeler', async () => {
+  const rb = await call(null, 'GET', '/robots.txt');
+  assert.equal(rb.statusCode, 200);
+  assert.match(rb.body, /Disallow: \/api\/\n/);
+  assert.match(rb.body, /Sitemap: https:\/\/octonovel.com\/sitemap.xml/);
   const sm = await call(null, 'GET', '/sitemap.xml');
   assert.equal(sm.statusCode, 200);
   assert.match(sm.headers['content-type'], /xml/);

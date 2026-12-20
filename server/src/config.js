@@ -21,7 +21,7 @@ export const config = {
   },
 
   // Sitenin adresi: değiştiren istekler (POST/PUT/DELETE) sadece buradan gelebilir
-  origins: (env.ALLOWED_ORIGINS || 'https://octonovel.com').split(',').map((s) => s.trim()).filter(Boolean),
+  origins: (env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',').map((s) => s.trim()).filter(Boolean),
 
   // Okunma sayacında okurları ayırt etmek için gizli tuz. Sunucu yeniden başlayınca
   // değişirse aynı gün aynı okur bir kez daha sayılabilir; bu kabul edilebilir.
@@ -30,8 +30,8 @@ export const config = {
   // Sitenin kendi adresi (sitemap, RSS, paylaşım önizlemeleri)
   siteUrl: env.SITE_URL || '',
 
-  // Panelden yüklenen kapak/banner görselleri. Canlıda /usr/local/octonovel/yuklemeler
-  // (uygulama klasörünün yanı); Caddy /yuklemeler/ adresinden sunar.
+  // Panelden yüklenen kapak/banner/sayfa görselleri. Varsayılan: uygulama klasörünün yanındaki
+  // yuklemeler/; web sunucusu /yuklemeler/ adresinden sunar.
   uploadDir: env.UPLOAD_DIR || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../yuklemeler'),
 
   sessionDays: Number(env.SESSION_DAYS || 30),

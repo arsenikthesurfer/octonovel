@@ -1,5 +1,0 @@
-User-agent: *
-Disallow: /api/
-Disallow: /panel
-
-Sitemap: https://octonovel.com/sitemap.xml

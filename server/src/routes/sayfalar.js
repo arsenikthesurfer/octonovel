@@ -38,7 +38,7 @@ export function plain(text, max = 200) {
   return t.length > max ? t.slice(0, max - 1).replace(/\s+\S*$/, '') + '…' : t;
 }
 
-export const siteUrl = () => (config.siteUrl || config.origins[0] || 'https://octonovel.com').replace(/\/+$/, '');
+export const siteUrl = () => (config.siteUrl || config.origins[0] || 'http://localhost:3000').replace(/\/+$/, '');
 // Göreli kapak adresini tam adrese çevir; sadece http(s) kabul
 function absUrl(u) {
   if (!u) return null;
@@ -145,6 +145,12 @@ export default async function sayfaRoutes(app) {
 
   // Sayfalar herkese aynı; kısa süre önbelleğe alınabilir (oturum bilgisi içermez)
   const cacheable = (reply, secs) => reply.header('Cache-Control', `public, max-age=${secs}`);
+
+  // Arama motorları: API ve panel taranmaz; site haritası sitenin kendi adresiyle
+  app.get('/robots.txt', async (req, reply) => {
+    cacheable(reply.type('text/plain; charset=utf-8'), 3600);
+    return `User-agent: *\nDisallow: /api/\nDisallow: /panel\n\nSitemap: ${siteUrl()}/sitemap.xml\n`;
+  });
 
   app.get('/sitemap.xml', async (req, reply) => {
     const base = siteUrl();
