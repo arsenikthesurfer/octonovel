@@ -18,63 +18,150 @@
       try { localStorage.setItem("kitaplik:" + key, JSON.stringify(value)); } catch { /* yok say */ }
     }
   };
+  // Kitaplık biçimi (v2): favoriler { seri: eklenme zamanı }, silinenler { seri: kaldırılma zamanı },
+  // kaldığın yer { seri: { c: bölüm kimliği, pos, t } }, okunanlar { seri: [bölüm kimlikleri] }.
+  // Bölüm kimliği (sunucuda veritabanı numarası) sıradan bağımsızdır: araya bölüm eklense de kayıt kaymaz.
+  // Eski sürümün (sıraya bağlı) kayıtları katalog yüklenince dönüştürülür (bkz. libMigrate).
+  const legacyLocal = store.get("favs", null) || store.get("progress", null) || store.get("read", null)
+    ? { favs: store.get("favs", []), progress: store.get("progress", {}), read: store.get("read", {}) } : null;
   const state = {
     q: "",
     type: "all",
     genre: null,
-    favs: new Set(store.get("favs", [])),
-    progress: store.get("progress", {}),   // { seriesId: { ch, pos, t } }
-    read: store.get("read", {}),           // { seriesId: [chapterIndex, ...] }
+    favs: new Map(Object.entries(store.get("favs2", {}))),   // seri -> eklenme zamanı
+    unfav: store.get("unfav", {}),                          // seri -> kaldırılma zamanı
+    progress: store.get("progress2", {}),                   // { seriesId: { c, pos, t } }
+    read: store.get("read2", {}),                           // { seriesId: [bölüm kimliği, ...] }
     novel: Object.assign({ fs: 19, lh: 1.8, font: "serif", paper: "auto" }, store.get("novel", {})),
     manga: Object.assign({ mode: "vertical", dir: "rtl", width: 760 }, store.get("manga", {}))
   };
-  const saveProgress = () => { store.set("progress", state.progress); libChanged(); };
-  const saveRead = () => { store.set("read", state.read); libChanged(); };
-  const saveFavs = () => { store.set("favs", [...state.favs]); libChanged(); };
+  const saveProgress = () => { store.set("progress2", state.progress); libChanged(); };
+  const saveRead = () => { store.set("read2", state.read); libChanged(); };
+  const saveFavs = () => { store.set("favs2", Object.fromEntries(state.favs)); store.set("unfav", state.unfav); libChanged(); };
+  function toggleFav(id) {
+    if (state.favs.has(id)) { state.favs.delete(id); state.unfav[id] = Date.now(); }
+    else { state.favs.set(id, Date.now()); delete state.unfav[id]; }
+    saveFavs();
+  }
+
+  // Bölümün kalıcı kimliği: sunucuda veritabanı numarası, statik sürümde bölüm numarası
+  const chKey = (s, i) => { const c = s.chapters[i]; return c.id ?? c.number ?? i + 1; };
+  const chIndex = (s, key) => (key == null ? -1 : s.chapters.findIndex((_, i) => chKey(s, i) === key));
+  // Kaldığın yerin sırası; bölüm kaldırıldıysa -1
+  const progIdx = (s) => chIndex(s, state.progress[s.id]?.c);
 
   // ---------- Kitaplığın hesapla eşitlenmesi (giriş yapmış okurlar) ----------
   // Favoriler, kaldığın yer ve okunan bölümler hesabına da kaydedilir; başka cihazda giriş yapınca gelir.
-  // "libsync" kaydı: bu tarayıcıdaki kitaplık hangi hesapla eşit, gönderilmemiş değişiklik var mı.
-  let libUser = null, libTimer = 0;
+  // "libsync" kaydı: bu tarayıcıdaki kitaplık hangi hesapla eşit, sunucudaki hangi sürümü gördü (rev),
+  // gönderilmemiş değişiklik var mı (dirty). Birleştirme her alan için "son yazan kazanır" ya da birleşim
+  // olduğundan iki cihazın değişiklikleri kaybolmaz; sunucu eski sürüme yazmayı 409 ile reddeder.
+  let libUser = null, libTimer = 0, libRev = 0, libSeq = 0, libQueue = Promise.resolve(true);
   const ID_RE = /^[A-Za-z0-9_-]{1,120}$/;
   const num = (v, max) => (typeof v === "number" && isFinite(v) && v >= 0 && v <= max ? v : 0);
+  const isKey = (v) => typeof v === "number" && isFinite(v) && v >= 0 && v <= 1e10;
+  const stamps = (o) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => ID_RE.test(k)).slice(0, 1000).map(([k, v]) => [k, num(v, 1e14)]));
   function libData() {
     const progress = {}, read = {};
     for (const [k, v] of Object.entries(state.progress)) {
-      if (ID_RE.test(k) && v && typeof v === "object") progress[k] = { ch: Math.floor(num(v.ch, 1e5)), pos: num(v.pos, 1e9), t: num(v.t, 1e14) };
+      if (ID_RE.test(k) && v && isKey(v.c)) progress[k] = { c: v.c, pos: num(v.pos, 1e9), t: num(v.t, 1e14) };
     }
     for (const [k, v] of Object.entries(state.read)) {
-      if (ID_RE.test(k) && Array.isArray(v)) read[k] = v.filter((i) => Number.isInteger(i) && i >= 0 && i <= 1e5).slice(0, 5000);
+      if (ID_RE.test(k) && Array.isArray(v)) read[k] = v.filter(isKey).slice(0, 5000);
     }
-    return { favs: [...state.favs].filter((k) => ID_RE.test(k)).slice(0, 1000), progress, read };
+    return { v: 2, favs: stamps(Object.fromEntries(state.favs)), unfav: stamps(state.unfav), progress, read };
   }
   function libApply(d) {
-    state.favs = new Set(d.favs || []);
+    state.favs = new Map(Object.entries(d.favs || {}));
+    state.unfav = d.unfav || {};
     state.progress = d.progress || {};
     state.read = d.read || {};
-    store.set("favs", [...state.favs]); store.set("progress", state.progress); store.set("read", state.read);
+    store.set("favs2", d.favs || {}); store.set("unfav", state.unfav);
+    store.set("progress2", state.progress); store.set("read2", state.read);
+  }
+  // Eski (sıraya bağlı) kitaplığı bölüm kimliklerine çevir. Artık var olmayan seri/bölüm kayıtları atılır.
+  function libMigrate(d) {
+    if (!d || d.v === 2) return d;
+    const favs = {}, progress = {}, read = {};
+    for (const id of Array.isArray(d.favs) ? d.favs : []) if (ID_RE.test(id)) favs[id] = 0;
+    for (const [id, p] of Object.entries(d.progress || {})) {
+      const s = byId(id);
+      if (s && p && Number.isInteger(p.ch) && s.chapters[p.ch]) progress[id] = { c: chKey(s, p.ch), pos: num(p.pos, 1e9), t: num(p.t, 1e14) };
+    }
+    for (const [id, list] of Object.entries(d.read || {})) {
+      const s = byId(id);
+      if (!s || !Array.isArray(list)) continue;
+      const keys = list.filter((i) => Number.isInteger(i) && s.chapters[i]).map((i) => chKey(s, i));
+      if (keys.length) read[id] = keys;
+    }
+    return { v: 2, favs, unfav: {}, progress, read };
   }
   function libMerge(a, b) {
-    const progress = { ...a.progress };
+    a = a || {}; b = b || {};
+    const maxMap = (x, y) => { const o = { ...(x || {}) }; for (const [k, v] of Object.entries(y || {})) if (!(k in o) || v > o[k]) o[k] = v; return o; };
+    const favs = maxMap(a.favs, b.favs), unfav = maxMap(a.unfav, b.unfav);
+    // Aynı seri hem eklenmiş hem kaldırılmışsa en son yapılan geçerli
+    for (const k of Object.keys(unfav)) { if (k in favs && favs[k] > unfav[k]) delete unfav[k]; else delete favs[k]; }
+    const progress = { ...(a.progress || {}) };
     for (const [k, v] of Object.entries(b.progress || {})) if (!progress[k] || (v.t || 0) > (progress[k].t || 0)) progress[k] = v;
-    const read = { ...a.read };
+    const read = { ...(a.read || {}) };
     for (const [k, v] of Object.entries(b.read || {})) read[k] = [...new Set([...(read[k] || []), ...v])].sort((x, y) => x - y);
-    return { favs: [...new Set([...(a.favs || []), ...(b.favs || [])])], progress, read };
+    return { v: 2, favs, unfav, progress, read };
   }
   function libChanged() {
     if (!libUser) return;
-    store.set("libsync", { user: libUser, dirty: true });
+    libSeq++;
+    store.set("libsync", { user: libUser, rev: libRev, dirty: true });
     clearTimeout(libTimer);
     libTimer = setTimeout(libPush, 3000);
   }
-  async function libPush() {
-    if (!libUser) return;
-    const user = libUser;
-    try {
-      await apiCall("PUT", "/api/me/library", libData());
-      if (user === libUser) store.set("libsync", { user, dirty: false });
-    } catch { /* sonraki değişiklikte ya da girişte yeniden denenir */ }
+  // Gönderimler sıraya alınır (aynı anda tek istek). Başarılıysa true.
+  function libPush() {
+    clearTimeout(libTimer);
+    libQueue = libQueue.then(libPushNow, libPushNow);
+    return libQueue;
   }
+  async function libPushNow() {
+    if (!libUser || !API) return true;
+    const user = libUser, seq = libSeq;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let r;
+      try {
+        r = await apiCall("PUT", "/api/me/library", { data: libData(), rev: libRev });
+      } catch (e) {
+        if (e.status === 409 && e.data && user === libUser) {
+          // Başka cihaz arada yazdı: onunkini bizimkiyle birleştir ve yeniden dene
+          libApply(libMerge(libMigrate(e.data.data), libData()));
+          libRev = e.data.rev || 0;
+          continue;
+        }
+        return false;   // ağ hatası vb.: kayıt "dirty" kalır, sonraki değişiklikte ya da girişte yeniden denenir
+      }
+      if (user !== libUser) return false;
+      libRev = r.rev;
+      // Gönderim sürerken yeni değişiklik olduysa o da gönderilsin
+      const clean = seq === libSeq;
+      store.set("libsync", { user, rev: libRev, dirty: !clean });
+      if (!clean) libTimer = setTimeout(libPush, 1000);
+      return true;
+    }
+    return false;
+  }
+  // Bekleyen değişiklik varsa hemen gönder (çıkıştan önce). Gönderilecek bir şey yoksa ya da başarılıysa true.
+  async function libraryFlush() {
+    if (!libUser) return true;
+    const meta = store.get("libsync", null);
+    if (!(meta && meta.user === libUser && meta.dirty)) { await libQueue.catch(() => {}); return true; }
+    return libPush();
+  }
+  // Sayfa kapanırken bekleyen değişikliği yolla (yanıtı beklenmez; olmazsa bir sonraki açılışta eşitlenir)
+  addEventListener("pagehide", () => {
+    const meta = store.get("libsync", null);
+    if (!libUser || !API || !(meta && meta.dirty)) return;
+    try {
+      fetch("/api/me/library", { method: "PUT", keepalive: true, credentials: "same-origin",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ data: libData(), rev: libRev }) });
+    } catch { /* yok say */ }
+  });
   // Giriş yapılınca / sayfa açılınca çağrılır (user = null: çıkış)
   async function librarySync(user) {
     clearTimeout(libTimer);
@@ -82,25 +169,34 @@
     libUser = user && user.id != null ? String(user.id) : null;
     if (!libUser) {
       // Çıkış: kitaplık hesapta duruyor; bu tarayıcıdan temizle ki başka biri görmesin
-      if (prev) { libApply({}); store.set("libsync", null); }
+      if (prev) { libApply({}); store.set("libsync", null); libRev = 0; }
       return;
     }
     if (!API) return;
-    let remote;
-    try { remote = (await apiGet("/api/me/library")).data; } catch { return; }
+    let res;
+    try { res = await apiGet("/api/me/library"); } catch { return; }
     if (libUser !== String(user.id)) return;
+    const remote = libMigrate(res.data);
     const meta = store.get("libsync", null);
     const local = libData();
     const before = JSON.stringify(local);
+    libRev = res.rev || 0;
     let next, push;
-    if (remote && meta && meta.user === libUser && !meta.dirty) { next = remote; push = false; }  // bu cihaz zaten eşit: hesaptaki geçerli
-    else if (remote) { next = libMerge(remote, local); push = true; }                          // ilk eşitleme ya da gönderilmemiş değişiklik
-    else { next = local; push = true; }                                                         // hesapta henüz kitaplık yok
+    if (remote && meta && meta.user === libUser && !meta.dirty) { next = remote; push = res.data.v !== 2; }  // bu cihaz zaten eşit
+    else if (remote) { next = libMerge(remote, local); push = true; }                                       // ilk eşitleme ya da gönderilmemiş değişiklik
+    else { next = local; push = true; }                                                                      // hesapta henüz kitaplık yok
     libApply(next);
-    if (push) { store.set("libsync", { user: libUser, dirty: true }); await libPush(); }
-    else store.set("libsync", { user: libUser, dirty: false });
-    // Okuma sayfası dışında ekranı yeni verilerle yenile
-    if (JSON.stringify(libData()) !== before && !location.pathname.startsWith("/oku/")) route();
+    if (push) { libSeq++; store.set("libsync", { user: libUser, rev: libRev, dirty: true }); await libPush(); }
+    else store.set("libsync", { user: libUser, rev: libRev, dirty: false });
+    // Ekranı yeni verilerle yenile (okuma sayfası ve panelde açık iş bozulmasın diye yenilenmez)
+    if (JSON.stringify(libData()) !== before && !/^\/(oku|panel)(\/|$)/.test(location.pathname)) route();
+  }
+  // Katalog yüklendikten sonra bu tarayıcıdaki eski biçimli kitaplığı dönüştür
+  function migrateLocal() {
+    if (!legacyLocal) return;
+    const cur = libData();
+    libApply(libMerge(libMigrate(legacyLocal), cur));
+    ["favs", "progress", "read"].forEach((k) => { try { localStorage.removeItem("kitaplik:" + k); } catch { /* yok say */ } });
   }
 
   // ---------- Helpers ----------
@@ -108,8 +204,20 @@
   const byId = (id) => CATALOG.find((s) => s.id === id);
   const typeLabel = (t) => (t === "manga" ? "Manga" : "Novel");
   const unitLabel = (s) => (s.type === "manga" ? "Bölüm" : "Bölüm");
-  const allGenres = () => [...new Set(CATALOG.flatMap((s) => s.genres))].sort((a, b) => a.localeCompare(b, "tr"));
-  const norm = (s) => s.toLocaleLowerCase("tr").normalize("NFD").replace(/[̀-ͯ]/g, "");
+  function allGenres() {
+    const by = new Map();   // anahtar -> { yazım: sayı }
+    for (const g of CATALOG.flatMap((s) => s.genres)) {
+      const k = genreKey(g);
+      if (!k) continue;
+      const m = by.get(k) || {}; m[g] = (m[g] || 0) + 1; by.set(k, m);
+    }
+    return [...by.values()].map((m) => Object.entries(m).sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0][0])
+      .sort((a, b) => a.localeCompare(b, "tr"));
+  }
+  // Arama karşılaştırması: Türkçe küçük harf, ı/i ayrımı ve aksanlar yok sayılır (I, ı, İ, i hepsi "i")
+  const norm = (s) => String(s).toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  // Tür anahtarı: "Dövüş Sanatları" = "Dövüşsanatları"
+  const genreKey = (g) => norm(g).replace(/[^a-z0-9]/g, "");
 
   // Novel metni için küçük biçimlendirme: **kalın**, *italik*, _italik_
   const inline = (t) => esc(t)
@@ -181,13 +289,17 @@
     if (line) lines.push(line);
     return lines;
   }
+  // Yalnız seride hâlâ duran bölümler sayılır (kaldırılan bölümün eski kaydı yüzdeyi şişirmesin)
   function readPct(s) {
-    const r = state.read[s.id] || [];
-    return s.chapters.length ? Math.round((r.length / s.chapters.length) * 100) : 0;
+    const r = new Set(state.read[s.id] || []);
+    if (!s.chapters.length || !r.size) return 0;
+    const n = s.chapters.filter((_, i) => r.has(chKey(s, i))).length;
+    return Math.min(100, Math.round((n / s.chapters.length) * 100));
   }
   function markRead(s, i) {
+    const k = chKey(s, i);
     const r = new Set(state.read[s.id] || []);
-    if (!r.has(i)) { r.add(i); state.read[s.id] = [...r].sort((a, b) => a - b); saveRead(); }
+    if (!r.has(k)) { r.add(k); state.read[s.id] = [...r].sort((a, b) => a - b); saveRead(); }
   }
 
   // ---------- Generated art ----------
@@ -468,17 +580,17 @@
 
   function continueList(limit) {
     return Object.entries(state.progress)
-      .map(([id, p]) => ({ s: byId(id), p }))
-      .filter((x) => x.s && x.s.chapters[x.p.ch])
+      .map(([id, p]) => { const s = byId(id); return { s, p, i: s ? chIndex(s, p.c) : -1 }; })
+      .filter((x) => x.i >= 0)
       .sort((a, b) => b.p.t - a.p.t)
       .slice(0, limit);
   }
   function continueHTML(items, compact) {
-    return `<div class="continue ${compact ? "compact" : ""}">${items.map(({ s, p }) => `
-      <a class="continue-item" href="/oku/${s.id}/${p.ch + 1}">
+    return `<div class="continue ${compact ? "compact" : ""}">${items.map(({ s, i }) => `
+      <a class="continue-item" href="/oku/${s.id}/${i + 1}">
         <div class="cover">${coverArt(s)}</div>
         <div><h3>${esc(s.title)}</h3>
-          <div class="meta">Bölüm ${esc(chNum(s, p.ch))} · ${esc(s.chapters[p.ch].title)}</div>
+          <div class="meta">Bölüm ${esc(chNum(s, i))} · ${esc(s.chapters[i].title)}</div>
           <div class="progress"><span style="width:${readPct(s)}%"></span></div>
         </div>
       </a>`).join("")}</div>`;
@@ -575,7 +687,7 @@
         <div class="slide-inner">
           <h2>${esc(s.title)}</h2>
           <p><b>Konusu:</b> ${esc(s.synopsis)}</p>
-          ${hasCh(s) ? `<a class="read-now" href="/oku/${s.id}/${(state.progress[s.id]?.ch ?? 0) + 1}" tabindex="${i ? -1 : 0}">${state.progress[s.id] ? "Devam Et!" : "Şimdi Oku!"}</a>`
+          ${hasCh(s) ? `<a class="read-now" href="/oku/${s.id}/${Math.max(0, progIdx(s)) + 1}" tabindex="${i ? -1 : 0}">${progIdx(s) >= 0 ? "Devam Et!" : "Şimdi Oku!"}</a>`
             : `<a class="read-now" href="/seri/${s.id}" tabindex="${i ? -1 : 0}">İncele</a>`}
         </div>
       </div>`).join("")}
@@ -664,7 +776,7 @@
       apiGet(`/api/posts/${encodeURIComponent(slug)}`).then((full) => {
         p.html = renderBody(full.body);
         if (location.pathname === want) viewPost(slug);
-      }).catch(() => { if (location.pathname === want) notFound(); });
+      }).catch((ex) => { if (location.pathname === want) failed(ex, () => viewPost(slug)); });
       return;
     }
     document.title = `${p.title} — ${SITE.name}`;
@@ -709,7 +821,7 @@
     const out = CATALOG.filter((s) =>
       (list.type === "all" || s.type === list.type) &&
       (list.status === "all" || s.status === list.status) &&
-      [...list.genres].every((g) => s.genres.includes(g)) &&
+      [...list.genres].every((g) => s.genres.some((x) => genreKey(x) === genreKey(g))) &&
       (!q || norm([s.title, s.author, s.artist || "", ...s.genres].join(" ")).includes(q))
     );
     const sorts = {
@@ -798,7 +910,7 @@
     const s = byId(id);
     if (!s) return notFound();
     document.title = `${s.title} — ${SITE.name}`;
-    const p = state.progress[s.id];
+    const pi = progIdx(s);   // kaldığın bölüm kaldırıldıysa -1: bağlantı ve etiket ilk bölüme döner
     const read = new Set(state.read[s.id] || []);
     const fav = state.favs.has(s.id);
     const last = s.chapters.length - 1;
@@ -830,7 +942,7 @@
             <dl class="info">${info.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
             <div class="btn-row">
               ${last < 0 ? `<span class="btn" aria-disabled="true">İlk bölüm yakında</span>`
-                : `<a class="btn primary" href="/oku/${s.id}/${(p?.ch ?? 0) + 1}">${p && s.chapters[p.ch] ? `Devam et · Bölüm ${esc(chNum(s, p.ch))}` : "İlk bölümü oku"}</a>`}
+                : `<a class="btn primary" href="/oku/${s.id}/${Math.max(0, pi) + 1}">${pi >= 0 ? `Devam et · Bölüm ${esc(chNum(s, pi))}` : "İlk bölümü oku"}</a>`}
               ${last > 0 ? `<a class="btn" href="/oku/${s.id}/${last + 1}">Son bölüm · ${esc(chNum(s, last))}</a>` : ""}
             </div>
           </div>
@@ -851,10 +963,10 @@
       let rows = s.chapters.map((c, i) => ({ c, i })).filter(({ c, i }) => !nq || norm(`${chNum(s, i)} ${c.title}`).includes(nq));
       if (desc) rows = rows.reverse();
       document.getElementById("chList").innerHTML = rows.length ? rows.map(({ c, i }) => `
-        <li class="${p?.ch === i ? "current" : ""} ${read.has(i) ? "done" : ""}"><a href="/oku/${s.id}/${i + 1}">
+        <li class="${pi === i ? "current" : ""} ${read.has(chKey(s, i)) ? "done" : ""}"><a href="/oku/${s.id}/${i + 1}">
           <span class="num">${esc(chNum(s, i))}</span>
           <span class="ch-title">${esc(c.title)}${isNew(c) ? ` <span class="new">YENİ</span>` : ""}</span>
-          <span class="read-mark">${p?.ch === i ? "Kaldığın yer" : read.has(i) ? "Okundu ✓" : ""}</span>
+          <span class="read-mark">${pi === i ? "Kaldığın yer" : read.has(chKey(s, i)) ? "Okundu ✓" : ""}</span>
           ${API ? `<span class="ch-views" title="${c.views || 0} okunma">${eye}${compact(c.views || 0)}</span>` : ""}
           <time>${ago(chTime(c))}</time>
         </a></li>`).join("") : `<li class="pop-empty">${s.chapters.length ? "Bölüm bulunamadı." : "Bu serinin bölümleri yakında yayınlanacak. Takipte kal!"}</li>`;
@@ -863,8 +975,7 @@
     document.getElementById("chSearch").addEventListener("input", (e) => { q = e.target.value; renderChapters(); });
     document.getElementById("chOrder").addEventListener("click", () => { desc = !desc; renderChapters(); });
     document.getElementById("favBtn").addEventListener("click", () => {
-      state.favs.has(s.id) ? state.favs.delete(s.id) : state.favs.add(s.id);
-      saveFavs();
+      toggleFav(s.id);
       const on = state.favs.has(s.id), b = document.getElementById("favBtn");
       b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
       b.querySelector("span").textContent = on ? "Favorilerde" : "Favorilere ekle";
@@ -876,6 +987,15 @@
   function notFound() {
     app.innerHTML = `<div class="wrap"><div class="empty" style="margin:48px 0">Aradığın sayfa bulunamadı. <a href="/" class="link">Ana sayfaya dön</a></div></div>`;
   }
+  // Bağlantı kesintisi / sunucu hatası: "bulunamadı" değil, tekrar deneme
+  function loadError(ex, retry) {
+    const offline = !navigator.onLine || !ex || ex.status == null;
+    app.innerHTML = `<div class="wrap"><div class="empty" style="margin:48px 0">
+      ${offline ? "Bağlantı kurulamadı. İnternet bağlantını kontrol edip tekrar dene." : `Sunucuda bir sorun oluştu (${esc(ex.status)}). Biraz sonra tekrar dene.`}
+      <p><button class="btn" id="retryBtn">Tekrar dene</button></p></div></div>`;
+    document.getElementById("retryBtn").onclick = retry;
+  }
+  const failed = (ex, retry) => (ex && ex.status === 404 ? notFound() : loadError(ex, retry));
 
   // ---------- Reader ----------
   let viewCleanup = null;
@@ -898,7 +1018,7 @@
   }
   const seg = (key, opts, cur) => `<div class="seg" data-key="${key}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(cur) === String(v) ? "active" : ""}">${l}</button>`).join("")}</div>`;
 
-  function wireReaderCommon(s, ci, onSetting) {
+  function wireReaderCommon(s, ci, onSetting, content) {
     document.body.classList.add("reading");
     document.getElementById("chSelect").addEventListener("change", (e) => { go(`/oku/${s.id}/${+e.target.value + 1}`); });
     const btn = document.getElementById("settingsBtn"), pop = document.getElementById("settingsPop");
@@ -920,8 +1040,10 @@
       const y = scrollY;
       document.body.classList.toggle("chrome-hidden", y > lastY && y > 120);
       lastY = y;
-      const max = document.documentElement.scrollHeight - innerHeight;
-      bar.style.width = max > 0 ? `${Math.min(100, (y / max) * 100)}%` : "0";
+      const el = content && content.isConnected ? content : document.documentElement;
+      const t = el === document.documentElement ? 0 : el.getBoundingClientRect().top + y;
+      const max = el.scrollHeight - innerHeight;
+      bar.style.width = max > 0 ? `${Math.min(100, Math.max(0, ((y - t) / max) * 100))}%` : "100%";
     };
     addEventListener("scroll", onScroll, { passive: true });
 
@@ -934,7 +1056,7 @@
   }
 
   function saveSpot(s, ci, pos) {
-    state.progress[s.id] = { ch: ci, pos, t: Date.now() };
+    state.progress[s.id] = { c: chKey(s, ci), pos, t: Date.now() };
     saveProgress();
   }
 
@@ -960,30 +1082,35 @@
       document.body.classList.toggle("paper-dark", N.paper === "dark");
     };
     apply();
-    const cleanup = wireReaderCommon(s, ci, (k, v) => { N[k] = v; store.set("novel", N); apply(); });
+    const cleanup = wireReaderCommon(s, ci, (k, v) => { N[k] = v; store.set("novel", N); apply(); }, art);
 
+    // Konum ve "okundu", sayfanın tamamına (yorumlar dahil) göre değil metnin başı ve sonuna göre hesaplanır
+    const top = () => art.getBoundingClientRect().top + scrollY;
+    const span = () => Math.max(1, art.offsetHeight - innerHeight);
+    const posNow = () => Math.min(1, Math.max(0, (scrollY - top()) / span()));
+    const atEnd = () => scrollY + innerHeight >= top() + art.offsetHeight - 40;
     const prev = state.progress[s.id];
+    const same = prev && prev.c === chKey(s, ci);
     requestAnimationFrame(() => {
-      if (prev && prev.ch === ci && prev.pos > 0) {
-        const max = document.documentElement.scrollHeight - innerHeight;
-        scrollTo(0, prev.pos * max);
-      } else scrollTo(0, 0);
+      if (same && prev.pos > 0) scrollTo(0, top() + Math.min(1, prev.pos) * span());
+      else scrollTo(0, 0);
     });
-    saveSpot(s, ci, prev && prev.ch === ci ? prev.pos : 0);
+    saveSpot(s, ci, same ? prev.pos : 0);
 
-    let timer;
-    const onScroll = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const max = document.documentElement.scrollHeight - innerHeight;
-        const pos = max > 0 ? scrollY / max : 1;
-        saveSpot(s, ci, pos);
-        if (pos > 0.92) markRead(s, ci);
-      }, 200);
+    let timer = 0;
+    const save = () => {
+      timer = 0;
+      saveSpot(s, ci, posNow());
+      if (atEnd()) markRead(s, ci);
     };
+    const onScroll = () => { clearTimeout(timer); timer = setTimeout(save, 200); };
     addEventListener("scroll", onScroll, { passive: true });
-    if (document.documentElement.scrollHeight <= innerHeight + 10) markRead(s, ci);
-    return () => { cleanup(); clearTimeout(timer); removeEventListener("scroll", onScroll); };
+    requestAnimationFrame(() => { if (atEnd() && art.offsetHeight <= innerHeight) markRead(s, ci); });
+    return () => {
+      // Ekrandan ayrılırken bekleyen kaydı at (DOM henüz yerinde)
+      if (timer) { clearTimeout(timer); save(); }
+      cleanup(); removeEventListener("scroll", onScroll);
+    };
   }
 
   function viewManga(s, ci) {
@@ -999,10 +1126,11 @@
 
     const wrapEl = document.getElementById("manga"), pagesEl = document.getElementById("pages"), counter = document.getElementById("pageCounter");
     const prev = state.progress[s.id];
-    let page = prev && prev.ch === ci ? Math.min(prev.pos | 0, pages.length - 1) : 0;
+    let page = prev && prev.c === chKey(s, ci) ? Math.min(prev.pos | 0, pages.length - 1) : 0;
     let io = null;
 
-    const go = (n) => {
+    // Sayfa değiştir; bölüm sınırında site yönlendiricisiyle komşu bölüme geç
+    const goPage = (n) => {
       if (n < 0) { if (ci > 0) go(`/oku/${s.id}/${ci}`); return; }
       if (n >= pages.length) { markRead(s, ci); if (ci < s.chapters.length - 1) go(`/oku/${s.id}/${ci + 2}`); return; }
       page = n; render();
@@ -1014,8 +1142,8 @@
       if (M.mode === "paged") {
         pagesEl.innerHTML = `<button class="tap-zone left" aria-label="${M.dir === "rtl" ? "Sonraki sayfa" : "Önceki sayfa"}"></button><div class="page">${pages[page]}</div><button class="tap-zone right" aria-label="${M.dir === "rtl" ? "Önceki sayfa" : "Sonraki sayfa"}"></button>`;
         const fwd = M.dir === "rtl" ? -1 : 1;
-        pagesEl.querySelector(".left").onclick = () => go(page - fwd);
-        pagesEl.querySelector(".right").onclick = () => go(page + fwd);
+        pagesEl.querySelector(".left").onclick = () => goPage(page - fwd);
+        pagesEl.querySelector(".right").onclick = () => goPage(page + fwd);
         counter.textContent = `${page + 1} / ${pages.length}  ·  ${M.dir === "rtl" ? "← ileri" : "ileri →"}`;
         saveSpot(s, ci, page);
         if (page === pages.length - 1) markRead(s, ci);
@@ -1040,12 +1168,14 @@
     });
 
     const onKey = (e) => {
-      if (e.target.closest("input, select, textarea")) return;
-      if (M.mode !== "paged") return;
+      if (M.mode !== "paged" || e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target instanceof Element ? e.target : null;
+      // Yazı alanlarında ve açık ayar penceresinde kısayol yok; düğme/bağlantıda boşluk tuşu kendi işini yapsın
+      if (t && t.closest("input, select, textarea, [contenteditable], .panel-pop, .modal-wrap")) return;
       const fwd = M.dir === "rtl" ? -1 : 1;
-      if (e.key === "ArrowRight") go(page + fwd);
-      else if (e.key === "ArrowLeft") go(page - fwd);
-      else if (e.key === " ") { e.preventDefault(); go(page + 1); }
+      if (e.key === "ArrowRight") goPage(page + fwd);
+      else if (e.key === "ArrowLeft") goPage(page - fwd);
+      else if (e.key === " " && !(t && t.closest("button, a, summary, [role=button]") && !t.closest(".tap-zone"))) { e.preventDefault(); goPage(page + 1); }
     };
     addEventListener("keydown", onKey);
     const cleanup = wireReaderCommon(s, ci, (k, v) => {
@@ -1057,7 +1187,9 @@
 
   function viewReader(id, n) {
     const s = byId(id);
-    const ci = (parseInt(n, 10) || 1) - 1;
+    // Adresteki sıra pozitif tam sayı olmalı ("0", "12abc" bulunamadı); sıra yoksa ilk bölüm
+    if (n != null && !/^[1-9]\d{0,5}$/.test(n)) return notFound();
+    const ci = (n == null ? 1 : Number(n)) - 1;
     if (!s || !s.chapters[ci]) return notFound();
     const c = s.chapters[ci];
     if (s.api && !c.loaded) {
@@ -1069,7 +1201,7 @@
         if (s.type === "manga") c.images = full.images || [];
         c.loaded = true;
         if (location.pathname === want) route();
-      }).catch(() => { if (location.pathname === want) notFound(); });
+      }).catch((ex) => { if (location.pathname === want) failed(ex, route); });
       return;
     }
     document.title = `${s.title} · Bölüm ${chNum(s, ci)} — ${SITE.name}`;
@@ -1103,8 +1235,23 @@
   const apiPost = (u, b) => apiCall("POST", u, b ?? {});
 
   // ---------- Router ----------
+  // Kaydedilmemiş değişiklik koruması: panel editörü bir işlev kaydeder; uyarı metni dönerse
+  // site içi geçişte onay sorulur, sekme kapanırken tarayıcı uyarır.
+  let leaveGuard = null, curPath = location.pathname + location.search;
+  const setLeaveGuard = (fn) => { leaveGuard = fn; };
+  function mayLeave() {
+    const msg = leaveGuard && leaveGuard();
+    if (!msg) return true;
+    if (!confirm(msg)) return false;
+    leaveGuard = null;
+    return true;
+  }
+  addEventListener("beforeunload", (e) => { if (leaveGuard && leaveGuard()) { e.preventDefault(); e.returnValue = ""; } });
+
   function route() {
     if (viewCleanup) { viewCleanup(); viewCleanup = null; }
+    leaveGuard = null;
+    curPath = location.pathname + location.search;
     const parts = location.pathname.split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
     document.title = `${SITE.name} — ${SITE.tagline || "Manga & Novel Okuma"}`;
     let nav = null;
@@ -1124,7 +1271,8 @@
     else notFound();
     document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
     if (parts[0] !== "oku") scrollTo(0, 0);
-    app.focus({ preventScroll: true });
+    // Üst aramada yazarken odak ve imleç aramada kalsın
+    if (document.activeElement !== searchInput) app.focus({ preventScroll: true });
     trackHit();
     dispatchEvent(new Event("octo:nav"));
   }
@@ -1155,6 +1303,7 @@
   // Sayfa geçişleri: adres çubuğunda /seri/... gibi gerçek adresler (History API).
   // Eski "#/..." bağlantıları (yer imleri, Discord mesajları, duyurular) yeni adrese çevrilir.
   function go(path, { replace = false } = {}) {
+    if (!mayLeave()) return;
     if (path === location.pathname + location.search) return void Promise.resolve().then(route);
     history[replace ? "replaceState" : "pushState"](null, "", path);
     Promise.resolve().then(route);
@@ -1166,7 +1315,11 @@
   };
   fromHash();
   addEventListener("hashchange", () => { if (fromHash()) route(); });
-  addEventListener("popstate", route);
+  addEventListener("popstate", () => {
+    // Geri/ileri iptal edilemez: kullanıcı kalmak isterse adresi eski haline döndür
+    if (!mayLeave()) { history.pushState(null, "", curPath); return; }
+    route();
+  });
   // Site içi bağlantılara tıklayınca sayfayı yeniden yüklemeden geç
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -1191,24 +1344,39 @@
   document.querySelectorAll("[data-site-name]").forEach((el) => (el.textContent = SITE.name));
 
   // ---------- Veri yükleme ----------
+  // Çalışma biçimi: /api/catalog yanıt veriyorsa sunucu sürümü. Statik sürüme (GitHub Pages) yalnızca
+  // API hiç yoksa (404) geçilir; bağlantı kesintisi ya da sunucu hatasında örnek içerik gösterilmez,
+  // hata ve "Tekrar dene" gösterilir.
   const getJSON = (url) => fetch(url, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  let loadFailure = null;
   async function loadData() {
-    // 1) Sunucu: her şey API'den
+    loadFailure = null;
+    let cat;
     try {
-      const cat = await apiGet("/api/catalog");
-      if (!Array.isArray(cat)) throw new Error("katalog yok");
-      const [notices, posts] = await Promise.all([
-        apiGet("/api/announcements").catch(() => []),
-        apiGet("/api/posts").catch(() => []),
-      ]);
-      API = true;
-      CATALOG.length = 0; // demo mangalar sadece statik sürümde
-      for (const raw of cat) CATALOG.push(normalize({ ...raw, api: true }));
-      ANNOUNCEMENTS = notices.filter((a) => a && a.title);
-      BLOG = posts.filter((p) => p && p.slug && p.title);
-      return;
-    } catch { API = false; }
-    // 2) GitHub Pages: Jekyll'in ürettiği statik dosyalar
+      cat = await apiGet("/api/catalog");
+      if (!Array.isArray(cat)) throw Object.assign(new Error("katalog yok"), { status: 404 });
+    } catch (ex) {
+      if (ex.status !== 404 || API) {
+        // Sunucuda geçici sorun: demo/eski katalogla devam etme
+        if (!API) CATALOG.length = 0;
+        loadFailure = ex;
+        return;
+      }
+      return loadStatic();
+    }
+    const [notices, posts] = await Promise.all([
+      apiGet("/api/announcements").catch(() => []),
+      apiGet("/api/posts").catch(() => []),
+    ]);
+    API = true;
+    CATALOG.length = 0; // demo mangalar sadece statik sürümde
+    for (const raw of cat) CATALOG.push(normalize({ ...raw, api: true }));
+    ANNOUNCEMENTS = notices.filter((a) => a && a.title);
+    BLOG = posts.filter((p) => p && p.slug && p.title);
+  }
+  // GitHub Pages: Jekyll'in ürettiği statik dosyalar
+  async function loadStatic() {
+    API = false;
     const [extra, notices, posts] = await Promise.all([getJSON("/catalog.json"), getJSON("/announcements.json"), getJSON("/blog.json")]);
     BLOG = (Array.isArray(posts) ? posts : []).filter((p) => p && p.slug && p.title);
     ANNOUNCEMENTS = (Array.isArray(notices) ? notices : []).filter((a) => a && a.title);
@@ -1219,6 +1387,12 @@
       if (i >= 0) CATALOG[i] = s; else CATALOG.push(s);
     }
   }
+  function showLoadFailure() {
+    loadError(loadFailure, () => {
+      app.innerHTML = `<div class="wrap"><div class="empty" style="margin:48px 0">Yükleniyor…</div></div>`;
+      start();
+    });
+  }
 
   // Diğer betiklerin (topluluk.js, panel.js) kullandığı arayüz
   window.Octo = {
@@ -1226,14 +1400,22 @@
     app, SITE, hooks, routes: extraRoutes, catalog: CATALOG, store, star,
     esc, inline, renderBody, ago, byId, coverArt,
     apiCall, apiGet, apiPost,
-    route, go, librarySync,
+    route, go, librarySync, libraryFlush, setLeaveGuard,
     refresh: loadData,                     // veriyi yeniden çek, sayfayı çizme
-    reload: () => loadData().then(route),  // veriyi yeniden çek ve sayfayı çiz
+    reload: () => loadData().then(() => (loadFailure ? showLoadFailure() : route())),  // veriyi yeniden çek ve sayfayı çiz
   };
 
-  loadData().then(() => {
-    document.documentElement.classList.toggle("api-mode", API);
-    // Oturum bilgisi gibi hazırlıklar bitmeden sayfayı çizme
-    return Promise.resolve(hooks.ready && hooks.ready()).catch(() => {}).then(route);
-  });
+  let readyDone = false;
+  function start() {
+    loadData().then(() => {
+      if (loadFailure) return showLoadFailure();
+      document.documentElement.classList.toggle("api-mode", API);
+      migrateLocal();
+      // Oturum bilgisi gibi hazırlıklar bitmeden sayfayı çizme
+      const ready = readyDone ? null : hooks.ready && hooks.ready();
+      readyDone = true;
+      return Promise.resolve(ready).catch(() => {}).then(route);
+    });
+  }
+  start();
 })();

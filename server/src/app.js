@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import cookie from '@fastify/cookie';
 import { config } from './config.js';
 import { HttpError } from './util.js';
-import { userFromToken } from './auth.js';
+import { userFromToken, userFromApiToken } from './auth.js';
 import authRoutes from './routes/auth.js';
 import publicRoutes from './routes/public.js';
 import communityRoutes from './routes/community.js';
@@ -15,6 +15,15 @@ import yuklemeRoutes from './routes/yukleme.js';
 import sayfaRoutes from './routes/sayfalar.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+// Otomasyon anahtarının (çeviri botu vb.) kullanabileceği uçlar
+const TOKEN_ROUTES = new Set([
+  'GET /api/me',
+  'GET /api/panel/series',
+  'GET /api/panel/series/:id',
+  'GET /api/panel/series/:id/chapters',
+  'GET /api/panel/chapters/:id',
+  'POST /api/panel/series/:id/chapters/bulk',
+]);
 
 export async function buildApp({ sql, logger = false } = {}) {
   const app = Fastify({
@@ -26,6 +35,7 @@ export async function buildApp({ sql, logger = false } = {}) {
   });
   app.decorate('sql', sql);
   app.decorateRequest('user', null);
+  app.decorateRequest('viaToken', false);
   await app.register(cookie);
 
   app.addHook('onRequest', async (req, reply) => {
@@ -36,6 +46,14 @@ export async function buildApp({ sql, logger = false } = {}) {
       if (!origin && req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'Bu istek kabul edilmedi.');
     }
     req.user = await userFromToken(sql, req.cookies[config.cookieName]);
+    // Otomasyon anahtarı (çerez yoksa) sadece TOKEN_ROUTES uçlarında geçerli; diğer isteklerde yok sayılır
+    // (anahtarı ekleyen bir vekil sunucu her isteğe koysa bile site normal ziyaretçi gibi davranır).
+    if (!req.user && req.headers.authorization && TOKEN_ROUTES.has(`${req.method} ${req.routeOptions.url}`)) {
+      const u = await userFromApiToken(sql, req.headers.authorization);
+      if (!u) throw new HttpError(401, 'Otomasyon anahtarı geçersiz.');
+      req.user = u;
+      req.viaToken = true;
+    }
     reply.header('Cache-Control', 'no-store');
   });
 

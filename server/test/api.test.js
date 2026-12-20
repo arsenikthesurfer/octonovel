@@ -203,11 +203,11 @@ test('yorumlar: yazma, yanıt, düzenleme, silme, şikâyet', async () => {
     'başka sayfadaki yoruma yanıt verilememeli');
   await okur.post('/api/comments', { series: 'gok-kosku-nun-sirri', body: 'Seri sayfası yorumu' });
 
-  let list = (await okur.get('/api/comments?series=gok-kosku-nun-sirri&chapter=1')).body;
+  let list = (await okur.get('/api/comments?series=gok-kosku-nun-sirri&chapter=1')).body.comments;
   assert.equal(list.length, 3);
   assert.equal(list[0].mine, true);
   assert.equal(list[1].role, 'translator');
-  assert.equal((await client().get('/api/comments?series=gok-kosku-nun-sirri')).body.length, 1, 'seri ve bölüm yorumları ayrı');
+  assert.equal((await client().get('/api/comments?series=gok-kosku-nun-sirri')).body.comments.length, 1, 'seri ve bölüm yorumları ayrı');
 
   assert.equal((await cevirmen.put(`/api/comments/${ana.body.id}`, { body: 'değiştirdim' })).status, 404, 'başkasının yorumu düzenlenemez');
   const ed = await okur.put(`/api/comments/${ana.body.id}`, { body: 'Harika bölüm!' });
@@ -218,7 +218,7 @@ test('yorumlar: yazma, yanıt, düzenleme, silme, şikâyet', async () => {
   assert.equal(reps.length, 1);
   assert.equal((await okur.get('/api/panel/reports')).status, 403);
   await admin.post(`/api/panel/reports/${reps[0].id}/resolve`, { deleteComment: true });
-  list = (await client().get('/api/comments?series=gok-kosku-nun-sirri&chapter=1')).body;
+  list = (await client().get('/api/comments?series=gok-kosku-nun-sirri&chapter=1')).body.comments;
   assert.equal(list[0].deleted, true);
   assert.equal(list[0].body, '', 'silinen yorumun metni gönderilmemeli');
   assert.equal(list[0].user, null);
@@ -359,4 +359,42 @@ test('ziyaret istatistikleri: tekil ziyaretçi, sayfalar, kaynak, botlar', async
   assert.deepEqual(Object.fromEntries(a.devices.map((d) => [d.kind, d.count])), { mobil: 1, masaustu: 1 });
   const [{ n }] = await sql`SELECT count(*)::int AS n FROM site_visitor_seen`;
   assert.equal(n, 2);
+});
+
+test('yorumlar en yeniden sayfalanır; 500 üstü yorumlar da görünür', async () => {
+  const yon = await newUser('sayfayonetici', 'admin');
+  await yon.post('/api/panel/series', { title: 'Sayfa Serisi', slug: 'sayfa-serisi' });
+  const [s] = await sql`SELECT id FROM series WHERE slug = 'sayfa-serisi'`;
+  const [u] = await sql`SELECT id FROM users WHERE username = 'sayfayonetici'`;
+  for (let i = 1; i <= 501; i++) await sql`INSERT INTO comments (user_id, series_id, body) VALUES (${u.id}, ${s.id}, ${'yorum ' + i})`;
+  const [son] = await sql`SELECT id FROM comments WHERE series_id = ${s.id} AND body = 'yorum 501'`;
+  await sql`INSERT INTO comments (user_id, series_id, parent_id, body) VALUES (${u.id}, ${s.id}, ${son.id}, 'yanıt')`;
+  const p1 = (await client().get('/api/comments?series=sayfa-serisi')).body;
+  assert.equal(p1.total, 502);
+  assert.equal(p1.more, true);
+  assert.equal(p1.comments[0].body, 'yorum 501', '501. yorum ilk sayfada');
+  assert.ok(p1.comments.some((c) => c.body === 'yanıt'), 'yanıtlar ana yorumla gelir');
+  const roots = p1.comments.filter((c) => !c.parentId);
+  assert.equal(roots.length, 30);
+  const p2 = (await client().get(`/api/comments?series=sayfa-serisi&before=${roots.at(-1).id}`)).body;
+  assert.equal(p2.comments[0].body, 'yorum 471');
+  assert.equal(p2.total, undefined);
+  let cur = p2, n = 30 + p2.comments.length;
+  while (cur.more) {
+    cur = (await client().get(`/api/comments?series=sayfa-serisi&before=${cur.comments.filter((c) => !c.parentId).at(-1).id}`)).body;
+    n += cur.comments.length;
+  }
+  assert.equal(n, 501);
+  assert.equal((await client().get('/api/comments?series=sayfa-serisi&before=abc')).status, 400);
+});
+
+test('türler var olan yazıma bağlanır', async () => {
+  const turcu = await newUser('turyonetici', 'admin');
+  const a = await turcu.post('/api/panel/series', { title: 'Tür A', genres: ['Dövüş Sanatları', 'Macera'] });
+  assert.equal(a.status, 201);
+  const b = await turcu.post('/api/panel/series', { title: 'Tür B', genres: ['Dövüşsanatları', 'MACERA', 'dövüş sanatları'] });
+  assert.deepEqual(b.body.genres, ['Dövüş Sanatları', 'Macera']);
+  const list = (await turcu.get('/api/panel/genres')).body;
+  assert.ok(list.includes('Dövüş Sanatları') && !list.includes('Dövüşsanatları'));
+  assert.equal((await (await newUser('turokur', 'reader')).get('/api/panel/genres')).status, 403);
 });

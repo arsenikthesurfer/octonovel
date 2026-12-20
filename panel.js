@@ -47,7 +47,15 @@
     }
     return document.getElementById("panelMain");
   }
-  const loading = (active) => shell(active, `<div class="empty">Yükleniyor…</div>`);
+  // Her ekran açılışı yeni bir gezinme kimliği alır; geç gelen eski yanıt, kullanıcı başka ekrana
+  // geçtiyse (panel içinde ya da siteye) ana içeriğe yazılmaz.
+  let navId = 0;
+  addEventListener("octo:nav", () => { if (!location.pathname.startsWith("/panel")) navId++; });
+  const loading = (active) => {
+    if (!location.pathname.startsWith("/panel")) return -1;
+    shell(active, `<div class="empty">Yükleniyor…</div>`);
+    return ++navId;
+  };
   const failView = (active, ex) => shell(active, `<div class="empty">Bir hata oluştu: ${esc(ex.message)}</div>`);
 
   // Basit form okuyucu: name -> değer (checkbox -> boolean)
@@ -71,10 +79,13 @@
 
   // ================================================================ seriler
   async function viewSeriesList() {
-    loading("seriler");
+    const my = loading("seriler");
+    if (my !== navId) return;
     let rows;
-    try { rows = await api("GET", "/api/panel/series"); } catch (ex) { return failView("seriler", ex); }
+    try { rows = await api("GET", "/api/panel/series"); } catch (ex) { return my === navId && failView("seriler", ex); }
+    if (my !== navId) return;
     const stats = isAdmin() ? await api("GET", "/api/panel/stats").catch(() => null) : null;
+    if (my !== navId) return;
     shell("seriler", `
       ${stats ? `<div class="stat-row">
         <div><b>${stats.views_today}</b><span>bugünkü okunma</span></div>
@@ -140,6 +151,30 @@
     });
   }
 
+  // Tür yazım farkları ("Dövüşsanatları") ayrı tür sayılmasın: var olan türler düğme olarak sunulur
+  const gkey = (g) => String(g).toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+  function wireGenres(form) {
+    const box = form.querySelector(".genre-pick"), input = form.genres;
+    const cur = () => input.value.split(",").map((x) => x.trim()).filter(Boolean);
+    api("GET", "/api/panel/genres").then((all) => {
+      if (!form.isConnected || !all.length) return;
+      box.hidden = false;
+      const draw = () => {
+        const on = new Set(cur().map(gkey));
+        box.querySelector(".filters").innerHTML = all.map((g) => `<button type="button" class="chip ${on.has(gkey(g)) ? "active" : ""}" data-g="${esc(g)}">${esc(g)}</button>`).join("");
+      };
+      draw();
+      input.addEventListener("input", draw);
+      box.onclick = (e) => {
+        const b = e.target.closest("[data-g]");
+        if (!b) return;
+        const k = gkey(b.dataset.g), list = cur();
+        input.value = (list.some((x) => gkey(x) === k) ? list.filter((x) => gkey(x) !== k) : [...list, b.dataset.g]).join(", ");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+    }).catch(() => {});
+  }
+
   function seriesForm(s = {}) {
     const g = (s.genres || []).join(", ");
     return `<form class="pf" id="seriesForm">
@@ -152,6 +187,7 @@
         <label>Durum<select name="status">${["Devam ediyor", "Tamamlandı", "Ara verildi", "Bırakıldı"].map((x) => `<option ${s.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
         <label>Yıl<input name="year" type="number" min="1000" max="3000" value="${esc(s.year ?? "")}"></label>
         <label class="span2">Kategoriler (virgülle)<input name="genres" maxlength="400" placeholder="Fantastik, Macera, Xianxia" value="${esc(g)}"></label>
+        <div class="span2 genre-pick" hidden><small class="muted">Sitedeki türler (tıklayınca eklenir/çıkar; aynı türün farklı yazımı kaydederken var olana bağlanır):</small><div class="filters"></div></div>
         <label class="span2">Özet<textarea name="synopsis" rows="4" maxlength="5000">${esc(s.synopsis || "")}</textarea></label>
         ${imageField("cover", "Kapak görseli (isteğe bağlı, dikey; ör. 600×900)", s.cover_url)}
         ${imageField("banner", "Slider arka planı (isteğe bağlı, yatay; ör. 1600×600)", s.banner_url)}
@@ -176,6 +212,7 @@
     const main = shell("seriler", `<a class="back-link" href="/panel/seriler">← Seriler</a><h1>Yeni seri</h1>${seriesForm()}`);
     const form = main.querySelector("#seriesForm");
     wireImageFields(form);
+    wireGenres(form);
     form.onsubmit = (e) => {
       e.preventDefault();
       submitWith(form, async (d) => {
@@ -194,21 +231,39 @@
   };
 
   async function viewSeriesEdit(id) {
-    loading("seriler");
+    const my = loading("seriler");
+    if (my !== navId) return;
     let s, chapters, members = [];
     try {
       [s, chapters] = await Promise.all([api("GET", `/api/panel/series/${id}`), api("GET", `/api/panel/series/${id}/chapters`)]);
       if (isAdmin()) members = await api("GET", `/api/panel/series/${id}/members`);
-    } catch (ex) { return failView("seriler", ex); }
+    } catch (ex) { return my === navId && failView("seriler", ex); }
+    if (my !== navId) return;
     const unit = s.type === "manga" ? "sayfa" : "karakter";
+    const drafts = chapters.filter((c) => c.status === "draft").sort((a, b) => a.number - b.number);
     const main = shell("seriler", `
       <a class="back-link" href="/panel/seriler">← Seriler</a>
       <div class="panel-head"><h1>${esc(s.title)}</h1>
-        <div class="row-gap"><a class="btn" href="/seri/${esc(s.slug)}">Sitede gör</a><a class="btn primary" href="/panel/seri/${s.id}/bolum/yeni">+ Yeni bölüm</a></div></div>
+        <div class="row-gap"><a class="btn" href="/seri/${esc(s.slug)}">Sitede gör</a>${s.type === "manga" ? "" : `<a class="btn" href="/panel/seri/${s.id}/toplu">Toplu ekle</a>`}<a class="btn primary" href="/panel/seri/${s.id}/bolum/yeni">+ Yeni bölüm</a></div></div>
+      ${drafts.length ? `
+        <h2>Taslakları yayınla</h2>
+        <form class="pf" id="pubForm">
+          <p class="muted small" id="pubInfo"></p>
+          <div class="pf-grid">
+            <label class="range-only">Şu bölümden<input name="from" type="number" step="0.01" min="0" value="${esc(drafts[0].number)}"></label>
+            <label class="range-only">Şu bölüme kadar<input name="to" type="number" step="0.01" min="0" value="${esc(drafts[drafts.length - 1].number)}"></label>
+            <label>Nasıl<select name="mode"><option value="now">Hepsini şimdi yayınla</option><option value="schedule">Zamanla</option></select></label>
+            <label class="sched-only">İlk bölümün yayın zamanı<input name="publishedAt" type="datetime-local"></label>
+            <label class="sched-only">Sonrakiler kaç saat arayla<input name="intervalHours" type="number" min="0" max="720" step="0.5" value="24"></label>
+          </div>
+          <p class="form-error" hidden></p>
+          <div class="pf-actions"><button class="btn primary" type="submit">Yayınla</button><button class="btn" type="button" id="selClear" hidden>Seçimi temizle</button></div>
+        </form>` : ""}
       <h2>Bölümler</h2>
       ${chapters.length ? `<table class="ptable">
-        <thead><tr><th>No</th><th>Başlık</th><th>Durum</th><th>Uzunluk</th><th>Ekleyen</th><th></th></tr></thead>
+        <thead><tr><th class="t-check">${drafts.length ? `<input type="checkbox" id="selAll" aria-label="Tüm taslakları seç">` : ""}</th><th>No</th><th>Başlık</th><th>Durum</th><th>Uzunluk</th><th>Ekleyen</th><th></th></tr></thead>
         <tbody>${chapters.map((c) => `<tr>
+          <td class="t-check">${c.status === "draft" ? `<input type="checkbox" class="sel-draft" value="${c.id}" aria-label="${esc(c.number)}. bölümü seç">` : ""}</td>
           <td><b>${esc(c.number)}</b></td>
           <td><a href="/panel/seri/${s.id}/bolum/${c.id}">${esc(c.title || "(başlıksız)")}</a></td>
           <td>${chapterState(c)}</td>
@@ -232,6 +287,47 @@
       try { await api("DELETE", `/api/panel/chapters/${b.dataset.del}`); toast("Bölüm silindi."); O.refresh(); viewSeriesEdit(id); }
       catch (ex) { toast(ex.message, true); }
     }));
+    const pf = main.querySelector("#pubForm");
+    if (pf) {
+      const boxes = [...main.querySelectorAll(".sel-draft")];
+      const selAll = main.querySelector("#selAll");
+      const picked = () => boxes.filter((b) => b.checked).map((b) => Number(b.value));
+      const sync = () => {
+        const n = picked().length;
+        pf.querySelectorAll(".sched-only").forEach((el) => (el.hidden = pf.mode.value !== "schedule"));
+        pf.querySelectorAll(".range-only").forEach((el) => (el.hidden = n > 0));
+        pf.querySelector("#selClear").hidden = !n;
+        selAll.checked = n === boxes.length;
+        selAll.indeterminate = n > 0 && n < boxes.length;
+        pf.querySelector("#pubInfo").textContent = n
+          ? `${n} taslak seçili. Seçilenler numara sırasıyla yayınlanır.`
+          : `${drafts.length} taslak var (${drafts[0].number}–${drafts[drafts.length - 1].number}). Tablodan tek tek seçebilir ya da aralık girebilirsin; aralıktaki taslaklar numara sırasıyla yayınlanır.`;
+      };
+      boxes.forEach((b) => (b.onchange = sync));
+      selAll.onchange = () => { boxes.forEach((b) => (b.checked = selAll.checked)); sync(); };
+      pf.querySelector("#selClear").onclick = () => { boxes.forEach((b) => (b.checked = false)); sync(); };
+      pf.mode.onchange = sync;
+      sync();
+      pf.onsubmit = (e) => {
+        e.preventDefault();
+        submitWith(pf, async (d) => {
+          const ids = picked();
+          const body = ids.length ? { ids } : { from: Number(d.from), to: Number(d.to) };
+          if (d.mode === "schedule") {
+            if (!d.publishedAt) throw new Error("İlk bölümün yayın zamanını seç.");
+            body.publishedAt = fromLocalInput(d.publishedAt);
+            body.intervalHours = Number(d.intervalHours || 0);
+          }
+          const n = ids.length || drafts.filter((c) => c.number >= body.from && c.number <= body.to).length;
+          if (!n) throw new Error("Bu aralıkta taslak yok.");
+          if (!confirm(`${n} taslak ${d.mode === "schedule" ? "zamanlansın" : "şimdi yayınlansın"} mı?`)) return;
+          const r = await api("POST", `/api/panel/series/${id}/chapters/publish`, body);
+          toast(`${r.published.length} bölüm ${d.mode === "schedule" ? "zamanlandı" : "yayınlandı"}.`);
+          O.refresh();
+          viewSeriesEdit(id);
+        });
+      };
+    }
     if (!isAdmin()) return;
     const mf = main.querySelector("#membersForm");
     mf.onsubmit = (e) => {
@@ -243,6 +339,7 @@
     };
     const sf = main.querySelector("#seriesForm");
     wireImageFields(sf);
+    wireGenres(sf);
     sf.onsubmit = (e) => {
       e.preventDefault();
       submitWith(sf, async (d) => {
@@ -259,15 +356,219 @@
     };
   }
 
+  // ================================================================ toplu bölüm ekleme
+  // Metni bölümlere ayırır. Bölüm başlığı: tek başına bir satırda "Bölüm 12: Başlık", "# Bölüm 12 - Başlık",
+  // "Chapter 12" gibi. Başlık satırı yoksa metnin tamamı tek bölüm sayılır (numara dosya adından alınır).
+  const HEAD_RE = /^\s*(?:#{1,3}\s*)?(?:bölüm|bolum|chapter|ch\.)\s*(\d{1,6}(?:[.,]\d{1,2})?)\s*(?:[:\-–—.)]\s*(.*?))?\s*$/i;
+  function splitChapters(text, fallbackNo) {
+    const lines = String(text).replace(/\r\n?/g, "\n").replace(/^﻿/, "").split("\n");
+    const out = [];
+    let cur = null, pre = [];
+    lines.forEach((line, i) => {
+      const m = line.length <= 160 && (i === 0 || !lines[i - 1].trim()) ? HEAD_RE.exec(line) : null;
+      if (m) {
+        cur = { number: Number(m[1].replace(",", ".")), title: (m[2] || "").trim(), lines: [] };
+        out.push(cur);
+      } else (cur ? cur.lines : pre).push(line);
+    });
+    const done = out.map((c) => ({ number: c.number, title: c.title, body: c.lines.join("\n").trim() }));
+    const rest = pre.join("\n").trim();
+    if (!done.length && rest) { done.push({ number: fallbackNo, title: "", body: rest }); return { chapters: done, preamble: "" }; }
+    // İlk başlıktan önceki metin hiçbir bölüme girmez; ayrıca gösterilir (önsöz, çevirmen notu vb.)
+    return { chapters: done, preamble: rest };
+  }
+  const numberFromName = (name) => { const m = /(\d{1,6})(?:[.,_](\d{1,2}))?/.exec(name.replace(/\.(txt|md)$/i, "")); return m ? Number(m[1] + (m[2] ? "." + m[2] : "")) : null; };
+
+  async function viewBulk(seriesId) {
+    const my = loading("seriler");
+    if (my !== navId) return;
+    let s, existing;
+    try {
+      [s, existing] = await Promise.all([api("GET", `/api/panel/series/${seriesId}`), api("GET", `/api/panel/series/${seriesId}/chapters`)]);
+    } catch (ex) { return my === navId && failView("seriler", ex); }
+    if (my !== navId) return;
+    if (s.type === "manga") return shell("seriler", `<a class="back-link" href="/panel/seri/${s.id}">← ${esc(s.title)}</a><div class="empty">Toplu ekleme sadece novel serileri için.</div>`);
+    const have = new Set(existing.map((c) => Number(c.number)));
+    let items = [];
+    let preambles = [];   // { source, text }: ilk başlıktan önce kalan, hiçbir bölüme girmemiş metin
+
+    const main = shell("seriler", `
+      <a class="back-link" href="/panel/seri/${s.id}">← ${esc(s.title)}</a>
+      <h1>Toplu bölüm ekle</h1>
+      <p class="muted">Birden fazla dosya seç ya da metni yapıştır. Her bölüm, tek başına bir satırdaki başlıkla başlamalı:
+        <code>Bölüm 12: Başlık</code> (ya da <code># Bölüm 12 - Başlık</code>, <code>Chapter 12</code>).
+        Dosyada hiç başlık yoksa dosyanın tamamı tek bölüm sayılır ve numara dosya adından alınır (ör. <code>bolum-12.txt</code>).</p>
+      <form class="pf" id="bulkForm">
+        <div class="editor-tools">
+          <label class="file-btn">📄 Dosyaları seç (.txt / .md)<input type="file" id="bulkFiles" multiple accept=".txt,.md,text/plain,text/markdown"></label>
+          <button type="button" class="btn small-btn" id="bulkParse">Yapıştırılan metni ayır</button>
+        </div>
+        <textarea id="bulkText" rows="10" placeholder="Bölüm 1: Başlık&#10;&#10;Metin…&#10;&#10;Bölüm 2: Başlık&#10;&#10;Metin…"></textarea>
+        <div id="bulkList"></div>
+        <div class="pf-grid">
+          <label>Var olan bölümler<select name="existing">
+            <option value="skip">Atla (dokunma)</option>
+            <option value="replace">Üzerine yaz</option>
+          </select></label>
+          <label>Durum<select name="mode">
+            <option value="draft">Taslak (sadece ekip görür)</option>
+            <option value="published">Hepsini şimdi yayınla</option>
+            <option value="schedule">Zamanla</option>
+          </select></label>
+          <label class="sched-only">İlk bölümün yayın zamanı<input name="publishedAt" type="datetime-local"></label>
+          <label class="sched-only">Sonrakiler kaç saat arayla<input name="intervalHours" type="number" min="0" max="720" step="0.5" value="24"></label>
+        </div>
+        <p class="form-error" hidden></p>
+        <p class="muted small" id="bulkProgress" aria-live="polite"></p>
+        <div class="pf-actions"><button class="btn primary" type="submit">Bölümleri ekle</button></div>
+      </form>`);
+
+    const form = main.querySelector("#bulkForm");
+    const list = main.querySelector("#bulkList");
+    const prog = main.querySelector("#bulkProgress");
+    const syncMode = () => form.querySelectorAll(".sched-only").forEach((el) => (el.hidden = form.mode.value !== "schedule"));
+    form.mode.onchange = syncMode;
+    syncMode();
+
+    const words = (t) => (t.trim() ? t.trim().split(/\s+/).length : 0);
+    function render() {
+      items.sort((a, b) => a.number - b.number);
+      const dup = new Set(items.map((x) => x.number).filter((n, i, arr) => arr.indexOf(n) !== i));
+      const nOld = items.filter((x) => have.has(x.number)).length;
+      const pre = preambles.length ? `<div class="bulk-pre">${preambles.map((x, i) => `
+        <div class="tfa-banner"><p><b>${esc(x.source)}:</b> ilk bölüm başlığından önce ${words(x.text).toLocaleString("tr-TR")} kelimelik metin var ve hiçbir bölüme eklenmedi:
+          <q>${esc(x.text.slice(0, 220))}${x.text.length > 220 ? "…" : ""}</q></p>
+          <div class="row-gap">${x.first != null ? `<button type="button" class="btn small-btn" data-pre-add="${i}">${esc(x.first)}. bölümün başına ekle</button>` : ""}
+          <button type="button" class="btn small-btn" data-pre-skip="${i}">Yok say</button></div></div>`).join("")}</div>` : "";
+      list.innerHTML = pre + (items.length ? `
+        <p><b>${items.length}</b> bölüm bulundu${nOld ? ` · <b>${nOld}</b> tanesi seride zaten var` : ""}.</p>
+        <table class="ptable bulk-table">
+          <thead><tr><th class="t-check">${drafts.length ? `<input type="checkbox" id="selAll" aria-label="Tüm taslakları seç">` : ""}</th><th>No</th><th>Başlık</th><th>Uzunluk</th><th>Kaynak</th><th></th></tr></thead>
+          <tbody>${items.map((x, i) => `<tr>
+            <td><b>${esc(x.number)}</b>${dup.has(x.number) ? ` <span class="st sched">Tekrar</span>` : have.has(x.number) ? ` <span class="st draft">Var</span>` : ""}</td>
+            <td><input data-title="${i}" maxlength="300" value="${esc(x.title)}" placeholder="(başlıksız)"></td>
+            <td><small>${words(x.body).toLocaleString("tr-TR")} kelime</small></td>
+            <td><small class="muted">${esc(x.source)}</small></td>
+            <td class="t-right"><button type="button" class="link-btn danger" data-rm="${i}">Çıkar</button></td>
+          </tr>`).join("")}</tbody></table>
+        <p><button type="button" class="link-btn" id="bulkClear">Listeyi temizle</button></p>` : "");
+      list.querySelectorAll("[data-pre-add]").forEach((el) => (el.onclick = () => {
+        const x = preambles[Number(el.dataset.preAdd)];
+        const it = items.find((c) => c.number === x.first && c.source === x.source);
+        if (it) it.body = `${x.text}\n\n${it.body}`;
+        preambles.splice(Number(el.dataset.preAdd), 1);
+        render();
+      }));
+      list.querySelectorAll("[data-pre-skip]").forEach((el) => (el.onclick = () => { preambles.splice(Number(el.dataset.preSkip), 1); render(); }));
+      list.querySelectorAll("[data-title]").forEach((el) => (el.oninput = () => (items[el.dataset.title].title = el.value)));
+      list.querySelectorAll("[data-rm]").forEach((el) => (el.onclick = () => { items.splice(Number(el.dataset.rm), 1); render(); }));
+      const clr = list.querySelector("#bulkClear");
+      if (clr) clr.onclick = () => { items = []; preambles = []; render(); };
+    }
+    // Listeye ekler; numarasız bölüm varsa hiçbirini eklemez ve false döner (metin kaybolmasın)
+    const add = ({ chapters: found, preamble }, source) => {
+      const bad = found.filter((x) => x.number == null || Number.isNaN(x.number));
+      if (bad.length) {
+        toast(`${source}: bölüm numarası bulunamadı. Metnin başına "Bölüm N: Başlık" satırı ekle${source.includes(".") ? " ya da dosya adına numara koy" : ""}.`, true);
+        return false;
+      }
+      items.push(...found.map((x) => ({ ...x, source })));
+      if (preamble) preambles.push({ source, text: preamble, first: found.length ? Math.min(...found.map((x) => x.number)) : null });
+      render();
+      return true;
+    };
+
+    main.querySelector("#bulkParse").onclick = () => {
+      const t = main.querySelector("#bulkText");
+      const parsed = splitChapters(t.value, null);
+      if (!parsed.chapters.length) return toast("Metinde bölüm bulunamadı.", true);
+      // Alan yalnızca ekleme başarılıysa temizlenir
+      if (add(parsed, "yapıştırılan metin")) t.value = "";
+    };
+    main.querySelector("#bulkFiles").onchange = async (e) => {
+      const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, "tr", { numeric: true }));
+      for (const f of files) {
+        if (f.size > 5 * 1024 * 1024) { toast(`${f.name}: dosya çok büyük (en fazla 5 MB).`, true); continue; }
+        add(splitChapters(await f.text(), numberFromName(f.name)), f.name);
+      }
+      e.target.value = "";
+    };
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      submitWith(form, async (d) => {
+        if (!items.length) throw new Error("Önce dosya seç ya da metin yapıştır.");
+        if (preambles.length) throw new Error("İlk başlıktan önce kalan metin var: listenin üstünden ekle ya da yok say.");
+        const nums = items.map((x) => x.number);
+        if (new Set(nums).size !== nums.length) throw new Error("Aynı numaralı birden fazla bölüm var; fazlasını çıkar.");
+        const empty = items.find((x) => !x.body.trim());
+        if (empty) throw new Error(`${empty.number}. bölümün metni boş.`);
+        const opts = { existing: d.existing, status: d.mode === "draft" ? "draft" : "published" };
+        // "Atla" seçiliyse var olanlar hiç gönderilmez (zamanlamada boşluk kalmasın)
+        const send = d.existing === "skip" ? items.filter((x) => !have.has(x.number)) : items;
+        const skippedHere = items.length - send.length;
+        if (!send.length) throw new Error("Listedeki bölümlerin hepsi seride zaten var.");
+        let start = null, step = 0;
+        if (d.mode === "schedule") {
+          if (!d.publishedAt) throw new Error("İlk bölümün yayın zamanını seç.");
+          start = new Date(d.publishedAt).getTime();
+          step = Number(d.intervalHours || 0) * 3600_000;
+        }
+        // Parçalara böl: istek başına en fazla 100 bölüm ve ~1,2 MB
+        const batches = [];
+        let cur = [], size = 0;
+        for (const x of send) {
+          const n = new Blob([x.body]).size + 400;
+          if (cur.length && (cur.length >= 100 || size + n > 1_200_000)) { batches.push(cur); cur = []; size = 0; }
+          cur.push(x); size += n;
+        }
+        if (cur.length) batches.push(cur);
+        const total = { created: 0, replaced: 0, skipped: skippedHere };
+        const summary = () => `${total.created} bölüm eklendi${total.replaced ? `, ${total.replaced} güncellendi` : ""}${total.skipped ? `, ${total.skipped} atlandı (zaten vardı)` : ""}`;
+        let done = 0;
+        for (const batch of batches) {
+          prog.textContent = `Gönderiliyor… ${done}/${send.length}`;
+          const body = { ...opts, chapters: batch.map(({ number, title, body }) => ({ number, title, body })) };
+          // Zamanlamada her parçanın ilk bölümü, tüm listedeki sırasına göre kayar
+          if (start != null) { body.publishedAt = new Date(start + done * step).toISOString(); body.intervalHours = step / 3600_000; }
+          let r;
+          try { r = await api("POST", `/api/panel/series/${seriesId}/chapters/bulk`, body); }
+          catch (ex) {
+            if (!done) { prog.textContent = ""; throw ex; }
+            // Kısmi başarı: gönderilenler listeden çıkar (seride artık var), kalanlar listede kalır.
+            // Zamanlamada sıradaki boş zaman alana yazılır; "Bölümleri ekle" kalanları gönderir.
+            if (start != null) form.publishedAt.value = toLocalInput(start + done * step);
+            O.refresh();
+            render();
+            prog.textContent = `${summary()}. Kalan ${items.length} bölüm gönderilemedi (${ex.message}). Tekrar denemek için "Bölümleri ekle"ye bas.`;
+            throw new Error(`${done}/${send.length} bölüm kaydedildi; kalanlar gönderilemedi: ${ex.message}`);
+          }
+          total.created += r.created.length; total.replaced += r.replaced.length; total.skipped += r.skipped.length;
+          done += batch.length;
+          // Bu parça sunucuda (tek işlemde) kaydedildi: listeden düş, tekrar denemede yeniden gönderilmesin
+          const sent = new Set(batch);
+          items = items.filter((x) => !sent.has(x));
+          batch.forEach((x) => have.add(x.number));
+        }
+        prog.textContent = "";
+        toast(`${summary()}.`);
+        O.refresh();
+        go(`/panel/seri/${seriesId}`);
+      });
+    };
+  }
+
   // ================================================================ bölüm düzenleyici
   async function viewChapter(seriesId, chId) {
-    loading("seriler");
+    const my = loading("seriler");
+    if (my !== navId) return;
     let s, c = null, list = [];
     try {
       s = await api("GET", `/api/panel/series/${seriesId}`);
       if (chId !== "yeni") c = await api("GET", `/api/panel/chapters/${chId}`);
       else list = await api("GET", `/api/panel/series/${seriesId}/chapters`);
-    } catch (ex) { return failView("seriler", ex); }
+    } catch (ex) { return my === navId && failView("seriler", ex); }
+    if (my !== navId) return;
     const manga = s.type === "manga";
     const nextNo = list.length ? Math.floor(Math.max(...list.map((x) => Number(x.number)))) + 1 : 1;
     const mode = !c ? "draft" : c.status === "draft" ? "draft" : c.published_at && new Date(c.published_at) > new Date() ? "schedule" : "published";
@@ -311,6 +612,45 @@
     form.mode.onchange = syncMode;
     syncMode();
 
+    // Kaydedilmemiş değişiklik: ayrılırken uyar; metin ayrıca bu tarayıcıya kurtarma taslağı olarak
+    // yazılır (sekme kapanır/yenilenirse geri yüklenebilir). Başarılı kayıtta silinir.
+    const fields = ["number", "title", "mode", "publishedAt", manga ? "images" : "body"];
+    const snap = () => JSON.stringify(fields.map((k) => form[k] ? form[k].value : ""));
+    let saved = snap();
+    const draftKey = `panel-taslak:${seriesId}:${c ? c.id : "yeni"}`;
+    const dirty = () => form.isConnected && snap() !== saved;
+    O.setLeaveGuard && O.setLeaveGuard(() => (dirty() ? "Kaydedilmemiş değişiklikler var. Sayfadan çıkılsın mı?" : null));
+    let draftTimer = 0;
+    const keepDraft = () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => {
+        try {
+          if (dirty()) localStorage.setItem(draftKey, JSON.stringify({ t: Date.now(), values: fields.map((k) => (form[k] ? form[k].value : "")), base: saved }));
+          else localStorage.removeItem(draftKey);
+        } catch { /* dolu ya da kapalı: yok say */ }
+      }, 800);
+    };
+    form.addEventListener("input", keepDraft);
+    form.addEventListener("change", keepDraft);
+    try {
+      const d = JSON.parse(localStorage.getItem(draftKey) || "null");
+      if (d && Array.isArray(d.values) && JSON.stringify(d.values) !== saved) {
+        // Sunucudaki sürüm taslak alındıktan sonra değiştiyse bunu da belirt
+        const changed = d.base !== saved;
+        form.insertAdjacentHTML("beforebegin", `<div class="tfa-banner" id="draftBanner"><p><b>Kaydedilmemiş bir taslak bulundu</b>
+          (${fmtDate(d.t)}).${changed ? " Bölüm o zamandan beri başka biri tarafından değiştirilmiş; geri yüklersen o değişikliklerin üzerine yazılır." : ""}</p>
+          <div class="row-gap"><button type="button" class="btn small-btn primary" id="draftRestore">Geri yükle</button><button type="button" class="btn small-btn" id="draftDrop">Sil</button></div></div>`);
+        const banner = main.querySelector("#draftBanner");
+        main.querySelector("#draftRestore").onclick = () => {
+          fields.forEach((k, i) => { if (form[k] && d.values[i] != null) form[k].value = d.values[i]; });
+          syncMode();
+          form.dispatchEvent(new Event("input"));
+          banner.remove();
+        };
+        main.querySelector("#draftDrop").onclick = () => { try { localStorage.removeItem(draftKey); } catch { /* yok say */ } banner.remove(); };
+      }
+    } catch { /* bozuk taslak: yok say */ }
+
     if (!manga) {
       const body = form.querySelector("#bodyIn"), wc = main.querySelector("#wc"), pv = main.querySelector("#pvOut");
       const count = () => {
@@ -335,6 +675,7 @@
           if (body.value.trim() && !confirm("Mevcut metnin yerine dosyadaki metin konsun mu?")) return;
           body.value = String(r.result);
           count();
+          keepDraft();
         };
         r.readAsText(f, "utf-8");
       };
@@ -358,22 +699,27 @@
         }
         if (manga) payload.images = d.images.split("\n").map((x) => x.trim()).filter(Boolean);
         else payload.body = d.body;
-        const saved = c
+        const res = c
           ? await api("PUT", `/api/panel/chapters/${c.id}`, payload)
           : await api("POST", `/api/panel/series/${seriesId}/chapters`, payload);
         toast(payload.status === "draft" ? "Taslak kaydedildi." : d.mode === "schedule" ? "Bölüm zamanlandı." : "Bölüm yayınlandı.");
+        saved = snap();
+        clearTimeout(draftTimer);
+        try { localStorage.removeItem(draftKey); } catch { /* yok say */ }
         O.refresh();
-        if (!c) go(`/panel/seri/${seriesId}/bolum/${saved.id}`);
-        else c = saved;
+        if (!c) go(`/panel/seri/${seriesId}/bolum/${res.id}`);
+        else c = res;
       });
     };
   }
 
   // ================================================================ duyurular
   async function viewAnnouncements() {
-    loading("duyurular");
+    const my = loading("duyurular");
+    if (my !== navId) return;
     let rows;
-    try { rows = await api("GET", "/api/panel/announcements"); } catch (ex) { return failView("duyurular", ex); }
+    try { rows = await api("GET", "/api/panel/announcements"); } catch (ex) { return my === navId && failView("duyurular", ex); }
+    if (my !== navId) return;
     const main = shell("duyurular", `
       <h1>Duyurular</h1>
       <form class="pf" id="annForm">
@@ -418,9 +764,11 @@
 
   // ================================================================ blog
   async function viewPosts() {
-    loading("blog");
+    const my = loading("blog");
+    if (my !== navId) return;
     let rows;
-    try { rows = await api("GET", "/api/panel/posts"); } catch (ex) { return failView("blog", ex); }
+    try { rows = await api("GET", "/api/panel/posts"); } catch (ex) { return my === navId && failView("blog", ex); }
+    if (my !== navId) return;
     shell("blog", `
       <div class="panel-head"><h1>Blog</h1><a class="btn primary" href="/panel/blog/yeni">+ Yeni yazı</a></div>
       <table class="ptable">
@@ -439,9 +787,11 @@
   }
 
   async function viewPost(id) {
-    loading("blog");
+    const my = loading("blog");
+    if (my !== navId) return;
     let p = null;
-    try { if (id !== "yeni") p = await api("GET", `/api/panel/posts/${id}`); } catch (ex) { return failView("blog", ex); }
+    try { if (id !== "yeni") p = await api("GET", `/api/panel/posts/${id}`); } catch (ex) { return my === navId && failView("blog", ex); }
+    if (my !== navId) return;
     const main = shell("blog", `
       <a class="back-link" href="/panel/blog">← Blog</a>
       <h1>${p ? "Yazıyı düzenle" : "Yeni yazı"}</h1>
@@ -459,6 +809,9 @@
           ${p ? `<button class="btn danger" type="button" id="delPost">Sil</button>` : ""}</div>
       </form>`);
     const form = main.querySelector("#postForm");
+    const snap = () => JSON.stringify(["title", "slug", "author", "excerpt", "body"].map((k) => form[k].value).concat(form.draft.checked));
+    let clean = snap();
+    O.setLeaveGuard && O.setLeaveGuard(() => (form.isConnected && snap() !== clean ? "Yazıdaki kaydedilmemiş değişiklikler kaybolacak. Çıkılsın mı?" : null));
     form.onsubmit = (e) => {
       e.preventDefault();
       submitWith(form, async (d) => {
@@ -467,6 +820,7 @@
         if (p && p.draft && !d.draft) payload.publishedAt = new Date().toISOString(); // ilk yayın tarihi
         const saved = p ? await api("PUT", `/api/panel/posts/${p.id}`, payload) : await api("POST", "/api/panel/posts", payload);
         toast(d.draft ? "Taslak kaydedildi." : "Yazı yayında.");
+        clean = snap();
         O.refresh();
         if (!p) go(`/panel/blog/${saved.id}`); else p = saved;
       });
@@ -480,9 +834,11 @@
 
   // ================================================================ kullanıcılar
   async function viewUsers(q = "") {
-    loading("kullanicilar");
+    const my = loading("kullanicilar");
+    if (my !== navId) return;
     let rows;
-    try { rows = await api("GET", `/api/panel/users?q=${encodeURIComponent(q)}`); } catch (ex) { return failView("kullanicilar", ex); }
+    try { rows = await api("GET", `/api/panel/users?q=${encodeURIComponent(q)}`); } catch (ex) { return my === navId && failView("kullanicilar", ex); }
+    if (my !== navId) return;
     const main = shell("kullanicilar", `
       <h1>Kullanıcılar</h1>
       <form class="pf inline-form" id="uSearch"><input name="q" placeholder="Kullanıcı adı ara" value="${esc(q)}"><button class="btn" type="submit">Ara</button></form>
@@ -589,9 +945,11 @@
 
   async function viewStats(days) {
     if (![7, 30, 90].includes(days)) days = 30;
-    loading("istatistik");
+    const my = loading("istatistik");
+    if (my !== navId) return;
     let a;
-    try { a = await api("GET", `/api/panel/analytics?days=${days}`); } catch (ex) { return failView("istatistik", ex); }
+    try { a = await api("GET", `/api/panel/analytics?days=${days}`); } catch (ex) { return my === navId && failView("istatistik", ex); }
+    if (my !== navId) return;
     const today = a.daily[a.daily.length - 1] || { visitors: 0, pageviews: 0 };
     const sum = (k) => a.daily.reduce((t, d) => t + d[k], 0);
     const devTotal = a.devices.reduce((t, d) => t + d.count, 0) || 1;
@@ -636,9 +994,11 @@
 
   // ================================================================ şikâyetler
   async function viewReports() {
-    loading("sikayetler");
+    const my = loading("sikayetler");
+    if (my !== navId) return;
     let rows;
-    try { rows = await api("GET", "/api/panel/reports"); } catch (ex) { return failView("sikayetler", ex); }
+    try { rows = await api("GET", "/api/panel/reports"); } catch (ex) { return my === navId && failView("sikayetler", ex); }
+    if (my !== navId) return;
     const main = shell("sikayetler", `
       <h1>Şikâyetler</h1>
       ${rows.length ? rows.map((r) => `<div class="report">
@@ -685,6 +1045,7 @@
     if (!section || section === "seriler") return void viewSeriesList();
     if (section === "seri" && a === "yeni") return void viewSeriesNew();
     if (section === "seri" && a && b === "bolum" && c) return void viewChapter(a, c);
+    if (section === "seri" && a && b === "toplu") return void viewBulk(a);
     if (section === "seri" && a) return void viewSeriesEdit(a);
     if (!isAdmin()) return void go("/panel");
     if (section === "duyurular") return void viewAnnouncements();

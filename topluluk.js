@@ -48,17 +48,37 @@
     const btn = el.querySelector("#userBtn"), pop = el.querySelector("#userPop");
     btn.onclick = (e) => { e.stopPropagation(); pop.hidden = !pop.hidden; btn.setAttribute("aria-expanded", !pop.hidden); };
     pop.onclick = (e) => { if (e.target.closest("a, button")) pop.hidden = true; };
-    el.querySelector("#logoutBtn").onclick = async () => {
-      await O.apiPost("/api/auth/logout").catch(() => {});
-      me = null;
-      O.librarySync && O.librarySync(null);
-      renderUserArea();
-      O.route();
-      toast("Çıkış yaptın.");
-    };
+    el.querySelector("#logoutBtn").onclick = logout;
     el.querySelector("#pwBtn").onclick = openPassword;
     el.querySelector("#tfaBtn").onclick = open2fa;
     el.querySelector("#delBtn").onclick = openDelete;
+  }
+
+  // Çıkış: önce kitaplıkta bekleyen değişiklik hesaba kaydedilir (çıkışta bu tarayıcıdan silinir).
+  // Çıkış isteği başarısızsa arayüz oturum açık kalır ve kullanıcı bilgilendirilir.
+  let loggingOut = false;
+  async function logout() {
+    if (loggingOut) return;
+    loggingOut = true;
+    try {
+      const saved = O.libraryFlush ? await O.libraryFlush() : true;
+      if (!saved && !confirm("Kütüphanendeki son değişiklikler (favoriler, kaldığın yer) hesabına kaydedilemedi; çıkarsan bu tarayıcıdan silinecek. Yine de çıkılsın mı?")) {
+        toast("Çıkış iptal edildi. Bağlantını kontrol edip tekrar dene.", true);
+        return;
+      }
+      try { await O.apiPost("/api/auth/logout"); }
+      catch (ex) {
+        // 401: oturum zaten kapanmış; diğer hatalarda çıkış gerçekleşmedi
+        if (ex.status !== 401) { toast(`Çıkış yapılamadı: ${ex.status ? ex.message : "bağlantı kurulamadı"}. Tekrar dene.`, true); return; }
+      }
+      me = null;
+      O.librarySync && O.librarySync(null);
+      // Paneldeki kurtarma taslakları da bu tarayıcıdan silinsin
+      try { Object.keys(localStorage).filter((k) => k.startsWith("panel-taslak:")).forEach((k) => localStorage.removeItem(k)); } catch { /* yok say */ }
+      renderUserArea();
+      O.route();
+      toast("Çıkış yaptın.");
+    } finally { loggingOut = false; }
   }
 
   // Menü dışına tıklayınca kapat (tek dinleyici)
@@ -68,18 +88,42 @@
   });
 
   // ---------------------------------------------------------------- pencere (modal)
-  function modal(html) {
+  // Erişilebilir pencere: adı (başlıktan ya da label), Tab/Shift+Tab içeride döner, Escape kapatır,
+  // kapanınca odak pencereyi açan öğeye geri döner.
+  let modalSeq = 0;
+  function modal(html, label) {
+    const opener = document.activeElement;
     const wrap = document.createElement("div");
     wrap.className = "modal-wrap";
-    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}<button class="modal-x" aria-label="Kapat">×</button></div>`;
-    const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
-    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const id = `modalTitle${++modalSeq}`;
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" tabindex="-1">${html}<button class="modal-x" aria-label="Kapat">×</button></div>`;
+    const box = wrap.querySelector(".modal");
+    const title = box.querySelector(".modal-title");
+    if (title) { title.id = id; box.setAttribute("aria-labelledby", id); }
+    else box.setAttribute("aria-label", label || "Pencere");
+    const focusables = () => [...box.querySelectorAll("a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])")]
+      .filter((x) => !x.disabled && x.offsetParent !== null);
+    const close = () => {
+      wrap.remove();
+      document.removeEventListener("keydown", onKey, true);
+      if (opener && opener.isConnected && opener.focus) opener.focus();
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); return; }
+      if (e.key !== "Tab") return;
+      const f = focusables();
+      if (!f.length) { e.preventDefault(); box.focus(); return; }
+      const first = f[0], last = f[f.length - 1];
+      if (!box.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
     wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) close(); });
     wrap.querySelector(".modal-x").onclick = close;
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     document.body.appendChild(wrap);
     const first = wrap.querySelector("input");
-    if (first) first.focus();
+    (first || box).focus();
     return { el: wrap, close };
   }
 
@@ -99,7 +143,7 @@
         <button class="btn primary block" type="submit"></button>
         <p class="muted small reg-only">Kayıt olarak <a href="/kullanim-kosullari" target="_blank">Kullanım Koşulları</a>'nı kabul etmiş ve <a href="/gizlilik" target="_blank">Gizlilik Politikası</a>'nı okumuş olursun.</p>
         <p class="muted small login-only">Parolanı mı unuttun? Discord sunucumuzdan ya da <a href="/iletisim" target="_blank">iletişim</a> sayfasından yöneticilere yaz; kimliğini doğruladıktan sonra geçici parola verirler.</p>
-      </form>`);
+      </form>`, "Giriş yap ya da kayıt ol");
     const form = m.el.querySelector("form"), err = form.querySelector(".form-error");
     let needCode = false;
     const setMode = (md) => {
@@ -305,17 +349,23 @@
   // ---------------------------------------------------------------- yorumlar
   const fmtBody = (t) => esc(t).replace(/\n/g, "<br>");
 
+  // Ana yorumlar en yeniden eskiye sayfa sayfa gelir ("Daha eski yorumlar"). Yorum yazma, düzenleme,
+  // silme yalnız ilgili yorumu günceller; açık başka taslaklar (ana form, yanıtlar) kaybolmaz.
   async function mountComments(el, target) {
     if (!el) return;
-    const q = `series=${encodeURIComponent(target.series)}${target.chapter != null ? `&chapter=${encodeURIComponent(target.chapter)}` : ""}`;
+    const base = `/api/comments?series=${encodeURIComponent(target.series)}${target.chapter != null ? `&chapter=${encodeURIComponent(target.chapter)}` : ""}`;
     el.innerHTML = `<h2>Yorumlar</h2><div class="empty">Yorumlar yükleniyor…</div>`;
-    let list;
-    try { list = await O.apiGet(`/api/comments?${q}`); }
-    catch { el.innerHTML = `<h2>Yorumlar</h2><div class="empty">Yorumlar yüklenemedi.</div>`; return; }
+    let page;
+    try { page = await O.apiGet(base); }
+    catch { if (el.isConnected) el.innerHTML = `<h2>Yorumlar</h2><div class="empty">Yorumlar yüklenemedi. <button class="btn small-btn" data-act="retry">Tekrar dene</button></div>`;
+      el.onclick = (e) => { if (e.target.closest("[data-act=retry]")) mountComments(el, target); };
+      return; }
+    if (!el.isConnected) return;
 
-    const roots = list.filter((c) => !c.parentId).reverse(); // en yeni üstte
-    const replies = (id) => list.filter((c) => c.parentId === id);
-    const visibleCount = list.filter((c) => !c.deleted).length;
+    const list = new Map();          // id -> yorum
+    let total = page.total || 0, more = page.more, loadingMore = false;
+    const add = (items) => items.forEach((c) => list.set(c.id, c));
+    add(page.comments);
 
     const one = (c) => `
       <div class="cmt ${c.deleted ? "deleted" : ""}" data-id="${c.id}">
@@ -323,9 +373,7 @@
           ${c.deleted ? `<span class="muted">Silinmiş yorum</span>` : `<b>${esc(c.user)}</b>${roleBadge(c.role)}`}
           <time>${O.ago(Date.parse(c.createdAt))}${c.editedAt ? " · düzenlendi" : ""}</time>
         </div>
-        ${c.deleted ? "" : c.spoiler
-          ? `<div class="cmt-body spoiler" tabindex="0" title="Görmek için tıkla"><span class="spoiler-tag">Spoiler – görmek için tıkla</span><div>${fmtBody(c.body)}</div></div>`
-          : `<div class="cmt-body">${fmtBody(c.body)}</div>`}
+        ${bodyHTML(c)}
         ${c.deleted ? "" : `<div class="cmt-actions">
           ${me ? `<button data-act="reply">Yanıtla</button>` : ""}
           ${c.mine ? `<button data-act="edit">Düzenle</button>` : ""}
@@ -333,55 +381,115 @@
           ${me && !c.mine ? `<button data-act="report">Şikâyet et</button>` : ""}
         </div>`}
       </div>`;
+    const thread = (c) => `<div class="cmt-thread" data-thread="${c.id}">${one(c)}<div class="cmt-replies">${
+      [...list.values()].filter((r) => r.parentId === c.id).sort((x, y) => x.id - y.id).map(one).join("")}</div></div>`;
+    const rootsOf = (items) => items.filter((c) => !c.parentId).sort((x, y) => y.id - x.id);
 
     el.innerHTML = `
-      <h2>Yorumlar <span class="count">${visibleCount}</span></h2>
+      <h2>Yorumlar <span class="count"></span></h2>
       ${me ? formHTML("Ne düşünüyorsun?") : `<div class="cmt-login"><span>Yorum yapmak için giriş yap.</span><button class="btn small-btn" data-act="login">Giriş yap / Kayıt ol</button></div>`}
-      <div class="cmt-list">${roots.length ? roots.map((c) => `
-        <div class="cmt-thread">${one(c)}<div class="cmt-replies">${replies(c.id).map(one).join("")}</div></div>`).join("")
-        : `<div class="empty">İlk yorumu sen yaz!</div>`}</div>`;
+      <div class="cmt-list"></div>
+      <div class="cmt-more"></div>`;
+    const listEl = el.querySelector(".cmt-list"), moreEl = el.querySelector(".cmt-more"), countEl = el.querySelector(".count");
+    const sync = () => {
+      countEl.textContent = total;
+      if (!listEl.querySelector(".cmt-thread")) listEl.innerHTML = `<div class="empty">İlk yorumu sen yaz!</div>`;
+      else listEl.querySelector(":scope > .empty")?.remove();
+      moreEl.innerHTML = more ? `<button class="btn small-btn" data-act="more">Daha eski yorumlar</button>` : "";
+    };
+    listEl.innerHTML = rootsOf(page.comments).map(thread).join("");
+    sync();
 
-    const reload = () => mountComments(el, target);
+    // Tek yorumun kutusunu yerinde yeniden çiz (yanıtları ve diğer formlar yerinde kalır)
+    const redraw = (c) => {
+      const box = listEl.querySelector(`.cmt[data-id="${c.id}"]`);
+      if (box) box.outerHTML = one(c);
+    };
     const send = async (form, parentId) => {
       const body = form.body.value.trim();
       if (!body) return;
       const btn = form.querySelector("button[type=submit]");
       btn.disabled = true;
       try {
-        await O.apiPost("/api/comments", { series: target.series, chapter: target.chapter ?? null, parentId: parentId || null, body, spoiler: form.spoiler.checked });
-        reload();
-      } catch (ex) { toast(ex.message, true); btn.disabled = false; }
+        const c = await O.apiPost("/api/comments", { series: target.series, chapter: target.chapter ?? null, parentId: parentId || null, body, spoiler: form.spoiler.checked });
+        list.set(c.id, c);
+        total++;
+        if (c.parentId) {
+          listEl.querySelector(`[data-thread="${c.parentId}"] .cmt-replies`)?.insertAdjacentHTML("beforeend", one(c));
+          if (form.classList.contains("inline")) form.remove();
+        } else {
+          listEl.insertAdjacentHTML("afterbegin", thread(c));
+          form.reset();
+        }
+        sync();
+      } catch (ex) { toast(ex.message, true); }
+      finally { btn.disabled = false; }
     };
     const top = el.querySelector(":scope > form.cmt-form");
     if (top) top.onsubmit = (e) => { e.preventDefault(); send(top); };
 
     el.onclick = async (e) => {
-      const sp = e.target.closest(".spoiler");
-      if (sp) { sp.classList.add("open"); return; }
+      const sp = e.target.closest(".spoiler-tag");
+      if (sp) { sp.closest(".spoiler").classList.add("open"); sp.setAttribute("aria-expanded", "true"); return; }
       const b = e.target.closest("button[data-act]");
       if (!b) return;
       const act = b.dataset.act;
       if (act === "login") return openAuth("login");
-      const box = b.closest(".cmt"), id = Number(box.dataset.id), c = list.find((x) => x.id === id);
+      if (act === "more") {
+        if (loadingMore) return;
+        loadingMore = true; b.disabled = true;
+        const last = rootsOf([...list.values()]).at(-1);
+        try {
+          const p = await O.apiGet(`${base}&before=${last ? last.id : 0}`);
+          add(p.comments);
+          more = p.more;
+          listEl.insertAdjacentHTML("beforeend", rootsOf(p.comments).map(thread).join(""));
+          sync();
+        } catch (ex) { toast(ex.message, true); b.disabled = false; }
+        finally { loadingMore = false; }
+        return;
+      }
+      const box = b.closest(".cmt");
+      if (!box) return;
+      const id = Number(box.dataset.id), c = list.get(id);
+      if (!c) return;
       if (act === "reply") {
-        if (box.nextElementSibling && box.nextElementSibling.matches("form.cmt-form")) return;
-        box.insertAdjacentHTML("afterend", formHTML(`${c.user} kullanıcısına yanıt…`, true));
-        const f = box.nextElementSibling;
+        const th = box.closest(".cmt-thread"), rootId = Number(th.dataset.thread);
+        const open = th.querySelector(":scope > form.cmt-form.inline");
+        if (open) { open.body.focus(); return; }
+        th.querySelector(":scope > .cmt-replies").insertAdjacentHTML("afterend", formHTML(`${c.user} kullanıcısına yanıt…`, true));
+        const f = th.querySelector(":scope > form.cmt-form.inline");
         f.body.focus();
-        f.onsubmit = (ev) => { ev.preventDefault(); send(f, id); };
+        f.onsubmit = (ev) => { ev.preventDefault(); send(f, rootId); };
         f.querySelector("[data-act=cancel]").onclick = () => f.remove();
       } else if (act === "edit") {
-        box.querySelector(".cmt-body").outerHTML = formHTML("", true, c.body, c.spoiler);
+        // Düzenleyici zaten açıksa yeniden açma
+        if (box.querySelector("form.cmt-form")) { box.querySelector("form.cmt-form").body.focus(); return; }
+        const bodyEl = box.querySelector(".cmt-body");
+        if (!bodyEl) return;
+        bodyEl.outerHTML = formHTML("", true, c.body, c.spoiler);
         const f = box.querySelector("form");
+        f.body.focus();
         f.onsubmit = async (ev) => {
           ev.preventDefault();
-          try { await O.apiCall("PUT", `/api/comments/${id}`, { body: f.body.value, spoiler: f.spoiler.checked }); reload(); }
-          catch (ex) { toast(ex.message, true); }
+          const btn = f.querySelector("button[type=submit]");
+          btn.disabled = true;
+          try {
+            const upd = await O.apiCall("PUT", `/api/comments/${id}`, { body: f.body.value, spoiler: f.spoiler.checked });
+            Object.assign(c, { body: upd.body, spoiler: upd.spoiler, editedAt: upd.editedAt });
+            redraw(c);
+          } catch (ex) { toast(ex.message, true); btn.disabled = false; }
         };
-        f.querySelector("[data-act=cancel]").onclick = reload;
+        f.querySelector("[data-act=cancel]").onclick = () => redraw(c);
       } else if (act === "delete") {
         if (!confirm("Bu yorum silinsin mi?")) return;
-        try { await O.apiCall("DELETE", `/api/comments/${id}`); reload(); } catch (ex) { toast(ex.message, true); }
+        try {
+          await O.apiCall("DELETE", `/api/comments/${id}`);
+          Object.assign(c, { deleted: true, body: "", user: null, role: null });
+          total = Math.max(0, total - 1);
+          redraw(c);
+          sync();
+        } catch (ex) { toast(ex.message, true); }
       } else if (act === "report") {
         const reason = prompt("Şikâyet sebebi (isteğe bağlı):", "");
         if (reason === null) return;
@@ -390,6 +498,11 @@
       }
     };
   }
+
+  // Spoiler: metin bulanık; üstündeki gerçek düğme (Enter/Boşluk ile de) açar
+  const bodyHTML = (c) => (c.deleted ? "" : c.spoiler
+    ? `<div class="cmt-body spoiler"><button type="button" class="spoiler-tag" aria-expanded="false">Spoiler – görmek için tıkla</button><div>${fmtBody(c.body)}</div></div>`
+    : `<div class="cmt-body">${fmtBody(c.body)}</div>`);
 
   function formHTML(placeholder, inline, value = "", spoiler = false) {
     return `<form class="cmt-form ${inline ? "inline" : ""}">
@@ -407,6 +520,7 @@
     if (!el) return;
     let mine = null;
     if (me) { try { mine = (await O.apiGet(`/api/series/${encodeURIComponent(s.id)}/my-rating`)).score; } catch { /* yok say */ } }
+    if (!el.isConnected) return;
     // Yıldızlar bir kez çizilir; üzerine gelince sadece sınıflar değişir (tıklanan düğme yerinde kalsın)
     el.innerHTML = `<div class="rate-box" role="group" aria-label="Seriyi puanla">
       <span class="rate-label"></span>
@@ -433,10 +547,13 @@
         mine = r.score;
         s.rating = r.rating;
         s.ratingCount = r.ratingCount;
-        const big = document.querySelector(".big-rating");
+        // Yanıt geldiğinde başka seriye geçilmişse yalnız bu serinin verisini güncelle, ekrana dokunma
+        if (!el.isConnected) return;
+        const row = el.closest(".rating-row");
+        const big = row && row.querySelector(".big-rating");
         const html = `${O.star}<b>${r.rating.toFixed(1)}</b><span>/ 5 · ${r.ratingCount} oy</span>`;
         if (big) big.innerHTML = html;
-        else el.closest(".rating-row")?.insertAdjacentHTML("afterbegin", `<div class="big-rating">${html}</div>`);
+        else if (row) row.insertAdjacentHTML("afterbegin", `<div class="big-rating">${html}</div>`);
         draw();
         toast("Puanın kaydedildi.");
       } catch (ex) { toast(ex.message, true); }

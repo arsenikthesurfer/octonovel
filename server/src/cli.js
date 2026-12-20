@@ -4,11 +4,12 @@
 //   node src/cli.js import KLASOR              -> content/ klasöründeki Markdown içeriği aktar
 //   node src/cli.js password KULLANICI         -> geçici parola üret (unutulan parola için)
 //   node src/cli.js 2fa-kapat KULLANICI        -> iki adımlı doğrulamayı kapat (telefon ve kurtarma kodları kaybolduysa)
+//   node src/cli.js token-olustur KULLANICI AD -> otomasyon anahtarı (çeviri botu); token-listele, token-sil NUMARA
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { randomBytes } from 'node:crypto';
-import { hashPassword } from './auth.js';
+import { hashPassword, newApiToken } from './auth.js';
 import { connect, migrate } from './db.js';
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -127,11 +128,33 @@ try {
     if (!u) throw new Error(`kullanıcı bulunamadı: ${username}`);
     await sql`DELETE FROM sessions WHERE user_id = ${u.id}`;
     console.log(`${u.username} için iki adımlı doğrulama kapatıldı. Giriş yapınca menüden yeniden açmalı.`);
+  } else if (cmd === 'token-olustur') {
+    // Otomasyon anahtarı (ör. çeviri botu). Anahtar sadece bir kez gösterilir.
+    const [username, ...nameParts] = args;
+    const name = nameParts.join(' ').trim() || 'otomasyon';
+    if (!username) throw new Error('kullanım: token-olustur KULLANICI [AD]');
+    const [u] = await sql`SELECT id, username, role FROM users WHERE lower(username) = lower(${username})`;
+    if (!u) throw new Error(`kullanıcı bulunamadı: ${username}`);
+    if (!['translator', 'admin'].includes(u.role)) throw new Error(`${u.username} çevirmen ya da yönetici değil (önce: role ${u.username} translator)`);
+    const { token, hash } = newApiToken();
+    const [t] = await sql`INSERT INTO api_tokens (user_id, name, token_hash) VALUES (${u.id}, ${name}, ${hash}) RETURNING id`;
+    console.log(`Anahtar #${t.id} (${u.username}, "${name}") oluşturuldu. Sadece bu kez gösterilir; kimseyle sohbette paylaşma:`);
+    console.log(token);
+  } else if (cmd === 'token-listele') {
+    const rows = await sql`SELECT t.id, u.username, t.name, t.created_at, t.last_used_at FROM api_tokens t JOIN users u ON u.id = t.user_id ORDER BY t.id`;
+    if (!rows.length) console.log('Otomasyon anahtarı yok.');
+    for (const r of rows) console.log(`#${r.id}  ${r.username}  "${r.name}"  oluşturma: ${r.created_at.toISOString().slice(0, 16)}  son kullanım: ${r.last_used_at ? r.last_used_at.toISOString().slice(0, 16) : '—'}`);
+  } else if (cmd === 'token-sil') {
+    const id = Number(args[0]);
+    if (!id) throw new Error('kullanım: token-sil NUMARA (bkz. token-listele)');
+    const [t] = await sql`DELETE FROM api_tokens WHERE id = ${id} RETURNING id`;
+    if (!t) throw new Error(`anahtar bulunamadı: #${id}`);
+    console.log(`Anahtar #${id} silindi; artık çalışmaz.`);
   } else if (cmd === 'import') {
     await migrate(sql);
     await importContent(path.resolve(args[0] || '../content'));
   } else {
-    console.log('komutlar: migrate | role KULLANICI ROL | password KULLANICI | 2fa-kapat KULLANICI | import KLASOR');
+    console.log('komutlar: migrate | role KULLANICI ROL | password KULLANICI | 2fa-kapat KULLANICI | token-olustur KULLANICI [AD] | token-listele | token-sil NUMARA | import KLASOR');
     process.exitCode = 1;
   }
 } catch (err) {

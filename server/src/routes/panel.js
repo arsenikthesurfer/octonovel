@@ -1,7 +1,7 @@
 // Yönetim paneli uçları. Çevirmen: sadece üyesi olduğu serilerin bölümleri. Admin: her şey.
 import { randomBytes } from 'node:crypto';
 import { requireRole, requireSeriesAccess, hashPassword } from '../auth.js';
-import { fail, slugify, safeUrl } from '../util.js';
+import { fail, slugify, safeUrl, genreKey } from '../util.js';
 
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -52,6 +52,23 @@ function cleanSeries(b, partial) {
   return out;
 }
 
+// Türleri sitedeki mevcut yazımlara bağla: "dövüşsanatları" yazılsa da var olan "Dövüş Sanatları" kullanılır.
+// Aynı anahtara düşen iki tür tek etikete iner.
+async function canonicalGenres(sql, genres, excludeId = null) {
+  const rows = await sql`
+    SELECT g, count(*)::int AS n FROM series, unnest(genres) AS g
+    WHERE ${excludeId == null ? sql`true` : sql`id <> ${excludeId}`} GROUP BY g ORDER BY n DESC, g`;
+  const known = new Map();
+  for (const r of rows) if (!known.has(genreKey(r.g))) known.set(genreKey(r.g), r.g);
+  const out = new Map();
+  for (const g of genres) {
+    const k = genreKey(g);
+    if (!k || out.has(k)) continue;
+    out.set(k, known.get(k) || g);
+  }
+  return [...out.values()];
+}
+
 function cleanChapter(b) {
   const out = {};
   if (b.number !== undefined) out.number = Math.round(b.number * 100) / 100;
@@ -98,9 +115,17 @@ export default async function panelRoutes(app) {
     return s;
   });
 
+  // Panelde tür seçimi için sitede kullanılan türler (çoktan aza)
+  app.get('/api/panel/genres', async (req) => {
+    requireRole(req, 'translator', 'admin');
+    const rows = await sql`SELECT g, count(*)::int AS n FROM series, unnest(genres) AS g GROUP BY g ORDER BY n DESC, g`;
+    return rows.map((r) => r.g);
+  });
+
   app.post('/api/panel/series', { schema: { body: { ...seriesBody, required: ['title'] } } }, async (req, reply) => {
     requireRole(req, 'admin');
     const s = cleanSeries(req.body, false);
+    if (s.genres) s.genres = await canonicalGenres(sql, s.genres);
     try {
       const [row] = await sql`INSERT INTO series ${sql(s)} RETURNING *`;
       reply.code(201);
@@ -112,6 +137,7 @@ export default async function panelRoutes(app) {
     requireRole(req, 'admin');
     const s = cleanSeries(req.body, true);
     if (!Object.keys(s).length) fail(400, 'Değişiklik yok.');
+    if (s.genres) s.genres = await canonicalGenres(sql, s.genres, Number(req.params.id));
     try {
       const [row] = await sql`UPDATE series SET ${sql(s)}, updated_at = now() WHERE id = ${Number(req.params.id)} RETURNING *`;
       if (!row) fail(404, 'Seri bulunamadı.');
@@ -188,6 +214,117 @@ export default async function panelRoutes(app) {
       reply.code(201);
       return row;
     } catch (err) { uniqueViolation(err, `${c.number}. bölüm bu seride zaten var.`); }
+  });
+
+  // Toplu bölüm ekleme: { chapters: [{ number, title, body }], status, publishedAt?, intervalHours?, existing: 'skip'|'replace' }
+  // status 'published' + publishedAt verilirse ilk bölüm o zamanda, sonrakiler intervalHours arayla yayınlanır
+  // (0 ya da boşsa hepsi aynı anda). Var olan bölüm numaraları atlanır ya da (replace) üzerine yazılır.
+  // İstemci büyük işleri parçalara bölerek gönderir (istek başına en fazla 100 bölüm).
+  app.post('/api/panel/series/:id/chapters/bulk', {
+    schema: {
+      body: {
+        type: 'object', required: ['chapters'], additionalProperties: false,
+        properties: {
+          chapters: {
+            type: 'array', minItems: 1, maxItems: 100,
+            items: {
+              type: 'object', required: ['number', 'body'], additionalProperties: false,
+              properties: { number: chapterBody.properties.number, title: str(300), body: str(500_000) },
+            },
+          },
+          status: { enum: ['draft', 'published'] },
+          publishedAt: { type: ['string', 'null'], maxLength: 40 },
+          intervalHours: { type: 'number', minimum: 0, maximum: 24 * 30 },
+          existing: { enum: ['skip', 'replace'] },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const seriesId = Number(req.params.id);
+    const me = await requireSeriesAccess(sql, req, seriesId);
+    const [s] = await sql`SELECT type FROM series WHERE id = ${seriesId}`;
+    if (!s) fail(404, 'Seri bulunamadı.');
+    if (s.type === 'manga') fail(400, 'Toplu ekleme sadece novel serileri için.');
+    const status = req.body.status || 'draft';
+    // Otomasyon anahtarı (çeviri botu) sadece taslak ekler ve yayında olan bölüme dokunamaz
+    if (req.viaToken && status !== 'draft') fail(403, 'Otomasyon anahtarıyla eklenen bölümler taslak olmalı; yayınlamayı panelden yap.');
+    const replace = req.body.existing === 'replace';
+    const list = req.body.chapters.map((x) => cleanChapter({ number: x.number, title: x.title ?? '', body: x.body }));
+    const seen = new Set();
+    for (const c of list) {
+      if (!c.body.trim()) fail(400, `${c.number}. bölümün metni boş.`);
+      if (seen.has(c.number)) fail(400, `${c.number}. bölüm listede birden fazla kez geçiyor.`);
+      seen.add(c.number);
+    }
+    // Yayın zamanları: verilen ilk zamandan (yoksa şimdi) bölüm numarası sırasıyla, aralıklı
+    let start = null;
+    if (status === 'published') {
+      start = req.body.publishedAt ? cleanChapter({ publishedAt: req.body.publishedAt }).published_at : new Date();
+    }
+    const step = (req.body.intervalHours || 0) * 3600_000;
+    const order = [...list].sort((a, b) => a.number - b.number);
+    order.forEach((c, i) => {
+      c.status = status;
+      c.published_at = start ? new Date(start.getTime() + i * step) : null;
+    });
+
+    const result = { created: [], replaced: [], skipped: [] };
+    await sql.begin(async (tx) => {
+      const nums = order.map((c) => c.number);
+      const existing = await tx`SELECT id, number, status FROM chapters WHERE series_id = ${seriesId} AND number IN ${tx(nums)}`;
+      const byNum = new Map(existing.map((r) => [Number(r.number), r]));
+      for (const c of order) {
+        const old = byNum.get(c.number);
+        const oldId = old && old.id;
+        if (oldId && (!replace || (req.viaToken && old.status !== 'draft'))) { result.skipped.push(c.number); continue; }
+        if (oldId) {
+          await tx`UPDATE chapters SET title = ${c.title}, body = ${c.body}, status = ${c.status},
+                   published_at = ${c.published_at}, updated_at = now() WHERE id = ${oldId}`;
+          result.replaced.push(c.number);
+        } else {
+          await tx`INSERT INTO chapters ${tx({ ...c, series_id: seriesId, created_by: me.id })}`;
+          result.created.push(c.number);
+        }
+      }
+      if (result.created.length || result.replaced.length) await tx`UPDATE series SET updated_at = now() WHERE id = ${seriesId}`;
+    });
+    reply.code(result.created.length ? 201 : 200);
+    return result;
+  });
+
+  // Taslakları toplu yayınla / zamanla: { from?, to? | ids?, publishedAt?, intervalHours? }
+  // ids verilirse yalnızca o taslaklar, yoksa seçilen aralıktaki taslaklar numara sırasıyla; publishedAt yoksa hepsi şimdi (aralık verilirse şimdiden başlar).
+  app.post('/api/panel/series/:id/chapters/publish', {
+    schema: {
+      body: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          from: { type: 'number', minimum: 0 }, to: { type: 'number', minimum: 0 },
+          publishedAt: { type: ['string', 'null'], maxLength: 40 },
+          intervalHours: { type: 'number', minimum: 0, maximum: 24 * 30 },
+          ids: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 1, maxItems: 5000 },
+        },
+      },
+    },
+  }, async (req) => {
+    const seriesId = Number(req.params.id);
+    await requireSeriesAccess(sql, req, seriesId);
+    const { from = 0, to = 999999, ids } = req.body;
+    const start = req.body.publishedAt ? cleanChapter({ publishedAt: req.body.publishedAt }).published_at : new Date();
+    const step = (req.body.intervalHours || 0) * 3600_000;
+    const rows = await sql.begin(async (tx) => {
+      const drafts = await tx`
+        SELECT id, number FROM chapters
+        WHERE series_id = ${seriesId} AND status = 'draft'
+          AND ${ids ? sql`id IN ${sql(ids)}` : sql`number >= ${from} AND number <= ${to}`}
+        ORDER BY number FOR UPDATE`;
+      for (const [i, c] of drafts.entries()) {
+        await tx`UPDATE chapters SET status = 'published', published_at = ${new Date(start.getTime() + i * step)}, updated_at = now() WHERE id = ${c.id}`;
+      }
+      if (drafts.length) await tx`UPDATE series SET updated_at = now() WHERE id = ${seriesId}`;
+      return drafts;
+    });
+    return { published: rows.map((r) => Number(r.number)) };
   });
 
   app.put('/api/panel/chapters/:id', { schema: { body: chapterBody } }, async (req) => {

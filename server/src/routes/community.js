@@ -29,20 +29,37 @@ const commentOut = (c, me) => ({
   mine: !!me && me.id === c.user_id,
 });
 
+const COMMENT_PAGE = 30;
+
 export default async function communityRoutes(app) {
   const sql = app.sql;
 
-  // ?series=slug  veya  ?series=slug&chapter=3
+  // ?series=slug  veya  ?series=slug&chapter=3  (&before=<yorum no>: daha eski sayfa)
+  // Ana yorumlar en yeniden eskiye COMMENT_PAGE'lik sayfalarla, yanıtlarıyla birlikte gelir.
   app.get('/api/comments', async (req) => {
     const { series, chapter } = req.query;
     if (!series) fail(400, 'Seri belirtilmeli.');
+    const before = req.query.before != null ? Number(req.query.before) : null;
+    if (before != null && !Number.isInteger(before)) fail(400, 'Geçersiz sayfa.');
     const t = await findTarget(sql, String(series), chapter);
-    const rows = await sql`
+    const where = sql`c.series_id = ${t.seriesId}
+      AND ${t.chapterId === null ? sql`c.chapter_id IS NULL` : sql`c.chapter_id = ${t.chapterId}`}`;
+    const roots = await sql`
       SELECT c.*, u.username, u.role FROM comments c JOIN users u ON u.id = c.user_id
-      WHERE c.series_id = ${t.seriesId}
-        AND ${t.chapterId === null ? sql`c.chapter_id IS NULL` : sql`c.chapter_id = ${t.chapterId}`}
-      ORDER BY c.created_at ASC LIMIT 500`;
-    return rows.map((c) => commentOut(c, req.user));
+      WHERE ${where} AND c.parent_id IS NULL ${before != null ? sql`AND c.id < ${before}` : sql``}
+      ORDER BY c.id DESC LIMIT ${COMMENT_PAGE + 1}`;
+    const more = roots.length > COMMENT_PAGE;
+    if (more) roots.pop();
+    const replies = roots.length ? await sql`
+      SELECT c.*, u.username, u.role FROM comments c JOIN users u ON u.id = c.user_id
+      WHERE c.parent_id IN ${sql(roots.map((r) => r.id))}
+      ORDER BY c.id ASC LIMIT 5000` : [];
+    const out = { comments: [...roots, ...replies].map((c) => commentOut(c, req.user)), more };
+    if (before == null) {
+      const [n] = await sql`SELECT count(*) FILTER (WHERE NOT c.deleted)::int AS n FROM comments c WHERE ${where}`;
+      out.total = n.n;
+    }
+    return out;
   });
 
   app.post('/api/comments', {

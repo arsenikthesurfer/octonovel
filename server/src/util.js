@@ -20,6 +20,10 @@ export function slugify(text) {
     .slice(0, 80);
 }
 
+// Tür etiketlerinin karşılaştırma anahtarı: "Dövüş Sanatları" = "Dövüşsanatları" = "dovus sanatlari"
+export const genreKey = (g) => String(g).toLocaleLowerCase('tr').replace(/ı/g, 'i')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+
 // Sadece http(s) ve site içi (#/ veya /) bağlantılara izin ver
 export function safeUrl(u) {
   if (u == null || u === '') return null;

@@ -101,18 +101,28 @@ test('sitemap ve RSS sadece yayınlanmış içeriği listeler', async () => {
   assert.match(rss.body, /Ebedî &lt;Gece&gt; — Bölüm 2: Başlık 2/);
 });
 
-test('kitaplık hesapla eşitlenir; başkası göremez', async () => {
+test('kitaplık hesapla eşitlenir; başkası göremez; sürüm çakışması 409', async () => {
   assert.equal((await call(null, 'GET', '/api/me/library')).statusCode, 401);
-  assert.deepEqual(json(await call('okur', 'GET', '/api/me/library')).data, null);
-  const lib = { favs: ['ebedi-gece', 'ebedi-gece'], progress: { 'ebedi-gece': { ch: 1, pos: 0.4, t: 1765000000000 } }, read: { 'ebedi-gece': [1, 0, 1] } };
-  const put = await call('okur', 'PUT', '/api/me/library', lib);
+  const bos = json(await call('okur', 'GET', '/api/me/library'));
+  assert.deepEqual([bos.data, bos.rev], [null, 0]);
+  const data = { v: 2, favs: { 'ebedi-gece': 5 }, unfav: { 'baska': 7 }, progress: { 'ebedi-gece': { c: 12, pos: 0.4, t: 1765000000000 } }, read: { 'ebedi-gece': [12, 11, 12] } };
+  const put = await call('okur', 'PUT', '/api/me/library', { data, rev: 0 });
   assert.equal(put.statusCode, 200, put.body);
-  const got = json(await call('okur', 'GET', '/api/me/library')).data;
-  assert.deepEqual(got, { favs: ['ebedi-gece'], progress: { 'ebedi-gece': { ch: 1, pos: 0.4, t: 1765000000000 } }, read: { 'ebedi-gece': [0, 1] } });
+  assert.equal(json(put).rev, 1);
+  const got = json(await call('okur', 'GET', '/api/me/library'));
+  assert.equal(got.rev, 1);
+  assert.deepEqual(got.data, { ...data, read: { 'ebedi-gece': [11, 12] } });
+  // Eski sürümle yazmak reddedilir, güncel veri döner (iki cihaz)
+  const eski = await call('okur', 'PUT', '/api/me/library', { data: { v: 2, favs: { x: 1 } }, rev: 0 });
+  assert.equal(eski.statusCode, 409);
+  assert.equal(json(eski).rev, 1);
+  assert.deepEqual(json(eski).data.favs, { 'ebedi-gece': 5 });
+  assert.equal(json(await call('okur', 'PUT', '/api/me/library', { data: { v: 2, favs: { x: 1 } }, rev: 1 })).rev, 2);
   assert.equal(json(await call('admin', 'GET', '/api/me/library')).data, null);
-  // Geçersiz veri reddedilir
-  assert.equal((await call('okur', 'PUT', '/api/me/library', { favs: ['<script>'] })).statusCode, 400);
-  assert.equal((await call('okur', 'PUT', '/api/me/library', { progress: { x: { ch: -1 } } })).statusCode, 400);
+  // Geçersiz ya da eski biçim reddedilir
+  assert.equal((await call('okur', 'PUT', '/api/me/library', { data: { v: 2, favs: { '<script>': 1 } }, rev: 2 })).statusCode, 400);
+  assert.equal((await call('okur', 'PUT', '/api/me/library', { data: { v: 2, progress: { x: { c: -1 } } }, rev: 2 })).statusCode, 400);
+  assert.equal((await call('okur', 'PUT', '/api/me/library', { favs: ['ebedi-gece'] })).statusCode, 400, 'eski biçim');
   // Hesap silinince kitaplık da silinir
   await call('okur', 'POST', '/api/me/delete', { password: 'parola-123456' });
   assert.equal((await sql`SELECT count(*)::int AS n FROM user_library`)[0].n, 0);
