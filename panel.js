@@ -443,7 +443,7 @@
       list.innerHTML = pre + (items.length ? `
         <p><b>${items.length}</b> bölüm bulundu${nOld ? ` · <b>${nOld}</b> tanesi seride zaten var` : ""}.</p>
         <table class="ptable bulk-table">
-          <thead><tr><th class="t-check">${drafts.length ? `<input type="checkbox" id="selAll" aria-label="Tüm taslakları seç">` : ""}</th><th>No</th><th>Başlık</th><th>Uzunluk</th><th>Kaynak</th><th></th></tr></thead>
+          <thead><tr><th>No</th><th>Başlık</th><th>Uzunluk</th><th>Kaynak</th><th></th></tr></thead>
           <tbody>${items.map((x, i) => `<tr>
             <td><b>${esc(x.number)}</b>${dup.has(x.number) ? ` <span class="st sched">Tekrar</span>` : have.has(x.number) ? ` <span class="st draft">Var</span>` : ""}</td>
             <td><input data-title="${i}" maxlength="300" value="${esc(x.title)}" placeholder="(başlıksız)"></td>
