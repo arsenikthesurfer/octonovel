@@ -246,8 +246,6 @@ export default async function panelRoutes(app) {
     if (!s) fail(404, 'Seri bulunamadı.');
     if (s.type === 'manga') fail(400, 'Toplu ekleme sadece novel serileri için.');
     const status = req.body.status || 'draft';
-    // Otomasyon anahtarı (çeviri botu) sadece taslak ekler ve yayında olan bölüme dokunamaz
-    if (req.viaToken && status !== 'draft') fail(403, 'Otomasyon anahtarıyla eklenen bölümler taslak olmalı; yayınlamayı panelden yap.');
     const replace = req.body.existing === 'replace';
     const list = req.body.chapters.map((x) => cleanChapter({ number: x.number, title: x.title ?? '', body: x.body }));
     const seen = new Set();
@@ -276,7 +274,7 @@ export default async function panelRoutes(app) {
       for (const c of order) {
         const old = byNum.get(c.number);
         const oldId = old && old.id;
-        if (oldId && (!replace || (req.viaToken && old.status !== 'draft'))) { result.skipped.push(c.number); continue; }
+        if (oldId && !replace) { result.skipped.push(c.number); continue; }
         if (oldId) {
           await tx`UPDATE chapters SET title = ${c.title}, body = ${c.body}, status = ${c.status},
                    published_at = ${c.published_at}, updated_at = now() WHERE id = ${oldId}`;

@@ -48,22 +48,6 @@ export async function userFromToken(sql, token) {
   return u;
 }
 
-// Otomasyon anahtarı: "Authorization: Bearer octo_..." (bkz. cli.js token-olustur)
-export const API_TOKEN_PREFIX = 'octo_';
-export function newApiToken() {
-  const token = API_TOKEN_PREFIX + randomBytes(32).toString('base64url');
-  return { token, hash: sha256(token) };
-}
-export async function userFromApiToken(sql, header) {
-  const m = /^Bearer\s+(octo_[A-Za-z0-9_-]{20,80})$/.exec(String(header || ''));
-  if (!m) return null;
-  const [u] = await sql`
-    UPDATE api_tokens t SET last_used_at = now() FROM users u
-    WHERE t.token_hash = ${sha256(m[1])} AND u.id = t.user_id
-    RETURNING u.id, u.username, u.email, u.role, u.banned, (u.totp_secret IS NOT NULL) AS two_factor, t.id AS token_id`;
-  if (!u || u.banned || !['translator', 'admin'].includes(u.role)) return null;
-  return u;
-}
 
 export function setSessionCookie(reply, token, expires) {
   reply.setCookie(config.cookieName, token, {

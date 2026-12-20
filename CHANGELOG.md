@@ -4,7 +4,7 @@
 
 This update adds a few panel features for teams that publish a lot of chapters, and fixes a long
 list of bugs around the library, the reader, comments and the panel. Run `npm run migrate` in
-`server/` after pulling (migrations 009 and 010).
+`server/` after pulling (migration 009).
 
 ### Publishing drafts in bulk
 
@@ -36,20 +36,6 @@ are already published are ignored. Translators can only do this on series they'r
   retry the rest.
 
 API: `POST /api/panel/series/:id/chapters/bulk`.
-
-### API tokens for automation
-
-For scripts that upload chapters (for example a translation pipeline) there are now personal API
-tokens (`Authorization: Bearer octo_...`).
-
-- Created and managed from the CLI: `node src/cli.js token-olustur USER NAME` (the token is shown
-  once), `token-listele`, `token-sil ID`. Only a hash is stored.
-- Tokens only work on a small set of endpoints: listing series and chapters, reading a chapter, and
-  bulk-adding chapters. Every other request ignores them.
-- Chapters added with a token are always drafts and can never overwrite a published chapter, so
-  a person still decides what goes live.
-- The token's user has to be a translator (member of the series) or an admin. If the role is taken
-  away, the token stops working.
 
 ### Library sync
 
@@ -90,7 +76,7 @@ more than one device.
 - Genres are compared ignoring case, Turkish dotless i and accents, so "Dövüş Sanatları" and
   "dovus sanatlari" end up as the same genre. Saving a series links new spellings to the existing one.
 - The series form shows the existing genres as buttons (`GET /api/panel/genres`).
-- Migration 010 merges duplicate spellings already in the database.
+- Migration 009 merges duplicate spellings already in the database.
 
 ### Panel
 

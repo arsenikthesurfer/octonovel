@@ -89,59 +89,6 @@ test('yetki: okur ve üye olmayan çevirmen ekleyemez, üye çevirmen ekler', as
   assert.equal(r.status, 201);
 });
 
-// ------------------------------------------------------------ otomasyon anahtarı (çeviri botu)
-const { newApiToken } = await import('../src/auth.js');
-const withToken = async (token, method, url, body, extra = {}) => {
-  const r = await app.inject({
-    method, url, payload: body ? JSON.stringify(body) : undefined,
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...extra },
-  });
-  return { status: r.statusCode, body: r.json() };
-};
-let botToken;
-
-test('otomasyon anahtarı: sadece izinli uçlar, sadece taslak', async () => {
-  await call('bot', 'POST', '/api/auth/register', { username: 'ceviri_botu', password: 'parola-123456' });
-  const [bot] = await sql`UPDATE users SET role = 'translator' WHERE username = 'ceviri_botu' RETURNING id`;
-  await sql`INSERT INTO series_members (series_id, user_id) VALUES (${seriesId}, ${bot.id})`;
-  const t = newApiToken();
-  await sql`INSERT INTO api_tokens (user_id, name, token_hash) VALUES (${bot.id}, 'test', ${t.hash})`;
-  botToken = t.token;
-
-  assert.equal((await withToken(botToken, 'GET', '/api/me')).body.user.username, 'ceviri_botu');
-  assert.equal((await withToken(botToken, 'GET', `/api/panel/series/${seriesId}/chapters`)).status, 200);
-  let r = await withToken(botToken, 'POST', `/api/panel/series/${seriesId}/chapters/bulk`, { chapters: [{ number: 40, title: 'Kırk', body: 'metin' }] });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  // Yayınlama ve diğer uçlar yasak
-  assert.equal((await withToken(botToken, 'POST', `/api/panel/series/${seriesId}/chapters/bulk`, { chapters: [{ number: 41, body: 'x' }], status: 'published' })).status, 403);
-  // Diğer uçlarda anahtar yok sayılır: ziyaretçi gibi davranılır (giriş gerekir)
-  assert.equal((await withToken(botToken, 'POST', `/api/panel/series/${seriesId}/chapters/publish`, {})).status, 401);
-  assert.equal((await withToken(botToken, 'DELETE', `/api/panel/series/${seriesId}`, {})).status, 401);
-  assert.equal((await withToken(botToken, 'GET', '/api/panel/users')).status, 401);
-  assert.equal((await withToken(botToken, 'GET', '/api/catalog')).status, 200);
-  assert.equal((await withToken('octo_' + 'x'.repeat(43), 'GET', '/api/catalog')).status, 200);
-  // Yayında olan bölümün üzerine yazamaz, taslağın üzerine yazabilir
-  r = await withToken(botToken, 'POST', `/api/panel/series/${seriesId}/chapters/bulk`, {
-    chapters: [{ number: 2, body: 'bot yazdı' }, { number: 40, title: 'Kırk (düzeltme)', body: 'yeni metin' }], existing: 'replace',
-  });
-  assert.deepEqual(r.body, { created: [], replaced: [40], skipped: [2] });
-  const all = await rows();
-  assert.equal(all.find((c) => c.n === 2).body, 'yeni');
-  assert.equal(all.find((c) => c.n === 40).title, 'Kırk (düzeltme)');
-  assert.equal(all.find((c) => c.n === 40).status, 'draft');
-});
-
-test('otomasyon anahtarı: geçersiz, silinmiş ya da yetkisi alınmış anahtar reddedilir', async () => {
-  assert.equal((await withToken('octo_' + 'x'.repeat(43), 'GET', '/api/me')).status, 401);
-  assert.equal((await withToken('rastgele', 'GET', '/api/me')).status, 401);
-  await sql`UPDATE users SET role = 'reader' WHERE username = 'ceviri_botu'`;
-  assert.equal((await withToken(botToken, 'GET', '/api/me')).status, 401);
-  await sql`UPDATE users SET role = 'translator' WHERE username = 'ceviri_botu'`;
-  assert.equal((await withToken(botToken, 'GET', '/api/me')).status, 200);
-  await sql`DELETE FROM api_tokens`;
-  assert.equal((await withToken(botToken, 'GET', '/api/me')).status, 401);
-});
-
 test('taslakları toplu yayınla: aralık ve zamanlama', async () => {
   await bulk('yonetici', { chapters: [50, 51, 52, 53].map((n) => ({ number: n, body: 'x' })) });
   const start = new Date(Date.now() + 3600_000);
